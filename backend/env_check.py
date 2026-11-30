@@ -22,8 +22,22 @@ def _popen_hidden_kwargs() -> dict[str, Any]:
 def find_ffmpeg() -> tuple[str | None, str | None]:
     """Locate ffmpeg executable and read its version string."""
     candidates: list[str] = []
+
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    bundled_roots: list[Path] = []
+    if hasattr(sys, "_MEIPASS"):
+        bundled_roots.append(Path(sys._MEIPASS))  # type: ignore[attr-defined]
+    if getattr(sys, "frozen", False):
+        bundled_roots.append(Path(sys.executable).resolve().parent)
+
+    for root in bundled_roots:
+        for rel in (Path("ffmpeg") / exe_name, Path(exe_name)):
+            candidate = str(root / rel)
+            if candidate not in candidates and os.path.isfile(candidate):
+                candidates.append(candidate)
+
     which_ffmpeg = shutil.which("ffmpeg")
-    if which_ffmpeg:
+    if which_ffmpeg and which_ffmpeg not in candidates:
         candidates.append(which_ffmpeg)
 
     common_paths = [
@@ -109,6 +123,14 @@ def check_environment() -> dict[str, Any]:
 def install_missing_packages() -> dict[str, Any]:
     """Install missing Python packages (pywebview, yt-dlp) using pip."""
     status = check_environment()
+    if getattr(sys, "frozen", False):
+        return {
+            "ok": True,
+            "installed": [],
+            "message": "Running standalone executable; dependencies are already bundled.",
+            "environment": status,
+        }
+
     missing: list[str] = []
     if not status["pywebview"]["installed"]:
         missing.append("pywebview")
@@ -155,6 +177,16 @@ def install_missing_packages() -> dict[str, Any]:
 def update_ytdlp() -> dict[str, Any]:
     """Update yt-dlp via pip and refresh version metadata."""
     before = check_environment()["yt_dlp"].get("version") or "unknown"
+    if getattr(sys, "frozen", False):
+        return {
+            "ok": False,
+            "old_version": before,
+            "new_version": before,
+            "message": (
+                "Standalone .exe uses bundled yt-dlp. Download the latest release from GitHub to update."
+            ),
+            "environment": check_environment(),
+        }
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import app as app_module
 from backend.analyzer import extract_quality_options, extract_subtitle_languages
 from backend.downloader import QueueManager, build_format_selector
-from backend.env_check import check_environment
-from backend.storage import StorageManager
+from backend.env_check import check_environment, find_ffmpeg, install_missing_packages, update_ytdlp
+from backend.storage import StorageManager, _default_data_file
 from backend.studio_bridge import infer_asset_subdir, list_studio_projects, send_file_to_project
 from backend.utils import (
     clean_subtitle_to_txt,
@@ -180,6 +184,37 @@ class TestEnvironmentAndQueue(unittest.TestCase):
                 self.assertEqual(validate_trim_range("", "00:25"), (0.0, 25.0))
             finally:
                 qm.shutdown()
+
+    def test_frozen_exe_paths_and_safe_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_exe = tmp_path / "AIPY-Media-Grabber.exe"
+            fake_exe.write_bytes(b"")
+            with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(
+                sys, "_MEIPASS", str(tmp_path), create=True
+            ), mock.patch.object(sys, "executable", str(fake_exe)), mock.patch.dict(
+                os.environ, {"LOCALAPPDATA": str(tmp_path / "LocalAppData")}
+            ):
+                self.assertEqual(app_module._resource_base_dir(), tmp_path)
+                self.assertEqual(
+                    _default_data_file(),
+                    tmp_path / "LocalAppData" / "AIPY-Media-Grabber" / "state.json",
+                )
+                pkg_res = install_missing_packages()
+                self.assertTrue(pkg_res["ok"])
+                upd_res = update_ytdlp()
+                self.assertFalse(upd_res["ok"])
+                self.assertIn("Standalone .exe", upd_res["message"])
+                # Verify find_ffmpeg checks bundled _MEIPASS/ffmpeg/ffmpeg.exe first
+                bundled_ffmpeg_dir = tmp_path / "ffmpeg"
+                bundled_ffmpeg_dir.mkdir(parents=True, exist_ok=True)
+                bundled_ffmpeg = bundled_ffmpeg_dir / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+                bundled_ffmpeg.write_bytes(b"")
+                with mock.patch("backend.env_check.subprocess.run") as mock_run:
+                    mock_run.return_value = mock.Mock(returncode=0, stdout="ffmpeg version 8.0-bundled Copyright\n")
+                    exe_path, ver = find_ffmpeg()
+                    self.assertEqual(exe_path, str(bundled_ffmpeg))
+                    self.assertEqual(ver, "8.0-bundled")
 
 
 if __name__ == "__main__":

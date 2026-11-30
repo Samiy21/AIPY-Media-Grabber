@@ -18,7 +18,14 @@ from backend.storage import StorageManager
 from backend.studio_bridge import list_studio_projects, send_file_to_project
 from backend.utils import extract_urls_from_text, fetch_thumbnail_data_url, read_windows_clipboard_text
 
-BASE_DIR = Path(__file__).resolve().parent
+def _resource_base_dir() -> Path:
+    """Return resource root directory (PyInstaller bundle or source root)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _resource_base_dir()
 UI_INDEX = BASE_DIR / "ui" / "index.html"
 APP_ICON = BASE_DIR / "assets" / "app.ico"
 
@@ -311,14 +318,15 @@ class GrabberApi:
 
 
 def main() -> int:
-    # Ensure pywebview is installed before launching UI
-    env = check_environment()
-    if not env["pywebview"]["installed"] or not env["yt_dlp"]["installed"]:
-        print("Installing missing Python dependencies...")
-        res = install_missing_packages()
-        if not res["ok"]:
-            print(f"Environment setup failed: {res['message']}", file=sys.stderr)
-            return 1
+    # Ensure pywebview and yt-dlp are installed when running from source
+    if not getattr(sys, "frozen", False):
+        env = check_environment()
+        if not env["pywebview"]["installed"] or not env["yt_dlp"]["installed"]:
+            print("Installing missing Python dependencies...")
+            res = install_missing_packages()
+            if not res["ok"]:
+                print(f"Environment setup failed: {res['message']}", file=sys.stderr)
+                return 1
 
     # Pre-warm yt_dlp on main thread before PyWebView RPC threads start (prevents cold delay & import lock deadlock)
     try:

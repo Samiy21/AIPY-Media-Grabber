@@ -4,12 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_DATA_FILE = BASE_DIR / "data" / "state.json"
+
+
+def _default_data_file() -> Path:
+    """Persist settings/history in %LOCALAPPDATA% when packaged as an .exe."""
+    if getattr(sys, "frozen", False):
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        root = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        return root / "AIPY-Media-Grabber" / "state.json"
+    return BASE_DIR / "data" / "state.json"
+
+
+DEFAULT_DATA_FILE = _default_data_file()
 DEFAULT_STUDIO_ROOT = str(Path.home() / "Desktop" / "AIPY-Video-Studio")
 
 ALLOWED_DEFAULT_FORMATS = (
