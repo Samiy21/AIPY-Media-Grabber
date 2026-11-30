@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIPY Media Grabber</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header / Custom Frameless Titlebar -->
+    <header class="topbar" id="app-titlebar">
+      <div class="topbar-left">
+        <div class="brand pywebview-drag-region" title="Drag to move, double-click to maximize">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </span>
+          <span class="brand-name">AIPY Media Grabber</span>
+        </div>
+
+        <nav class="nav-tabs" role="tablist" aria-label="Primary views">
+          <button class="nav-tab is-active" data-tab="grab" role="tab" aria-selected="true">Downloader</button>
+          <button class="nav-tab" data-tab="history" role="tab" aria-selected="false">
+            History <span class="tab-count tabular" id="history-count">0</span>
+          </button>
+          <button class="nav-tab" data-tab="settings" role="tab" aria-selected="false">Settings</button>
+        </nav>
+      </div>
+
+      <div class="titlebar-drag-spacer pywebview-drag-region" id="titlebar-drag-region" aria-hidden="true"></div>
+
+      <div class="topbar-right">
+        <button class="btn btn-secondary btn-sm btn-icon-only" id="btn-open-save-dir" type="button" title="Open save folder" aria-label="Open save folder">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+        </button>
+
+        <button class="btn btn-secondary btn-sm btn-icon-only" id="btn-shortcuts-open" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="6" width="20" height="12" rx="2" />
+            <line x1="6" y1="10" x2="6.01" y2="10" />
+            <line x1="10" y1="10" x2="10.01" y2="10" />
+            <line x1="14" y1="10" x2="14.01" y2="10" />
+            <line x1="18" y1="10" x2="18.01" y2="10" />
+            <line x1="8" y1="14" x2="16" y2="14" />
+          </svg>
+        </button>
+
+        <span class="topbar-divider" aria-hidden="true"></span>
+
+        <div class="window-controls" role="group" aria-label="Window controls">
+          <button class="win-btn" id="btn-win-minimize" type="button" title="Minimize" aria-label="Minimize window">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+
+          <button class="win-btn" id="btn-win-maximize" type="button" title="Maximize" aria-label="Maximize or restore window">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="5" width="14" height="14" rx="1.5" />
+            </svg>
+          </button>
+
+          <button class="win-btn win-btn-close" id="btn-win-close" type="button" title="Close" aria-label="Close window">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="6" y1="6" x2="18" y2="18" />
+              <line x1="18" y1="6" x2="6" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main-area">
+      <!-- TAB 1: Grab & Queue -->
+      <section class="tab-panel is-active" id="panel-grab">
+        <!-- Link Input Bar (Drag-and-drop enabled) -->
+        <div class="surface analyzer-bar" id="analyzer-dropzone">
+          <div class="url-input-wrap">
+            <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <input
+              type="url"
+              id="url-input"
+              class="url-input"
+              placeholder="Paste or drop YouTube, Instagram, TikTok, or Facebook link"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn-inline-clear is-hidden" id="btn-clear-url" type="button" title="Clear link" aria-label="Clear link">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+            <button class="btn-inline" id="btn-paste-url" type="button" title="Paste from clipboard">Paste</button>
+          </div>
+
+          <div class="analyzer-controls">
+            <button class="btn btn-primary" id="btn-analyze" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <span>Analyze</span>
+            </button>
+
+            <button class="btn btn-secondary" id="btn-bulk-open" type="button" title="Paste multiple links to queue at once (Ctrl+B)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="8" y1="6" x2="21" y2="6" />
+                <line x1="8" y1="12" x2="21" y2="12" />
+                <line x1="8" y1="18" x2="21" y2="18" />
+                <line x1="3" y1="6" x2="3.01" y2="6" />
+                <line x1="3" y1="12" x2="3.01" y2="12" />
+                <line x1="3" y1="18" x2="3.01" y2="18" />
+              </svg>
+              <span>Bulk</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Clipboard Auto-Detect Banner -->
+        <div class="surface clipboard-banner is-hidden" id="clipboard-banner" role="region" aria-label="Clipboard link detected">
+          <div class="clipboard-info">
+            <span class="platform-badge" id="clipboard-badge">Clipboard</span>
+            <span class="clipboard-url mono-num" id="clipboard-url-text"></span>
+          </div>
+          <div class="clipboard-actions" id="clipboard-actions"></div>
+        </div>
+
+        <!-- Inline Feedback Banner & Conditional Cookies Quick-Toggle -->
+        <div class="inline-alert is-hidden" id="analyzer-error" role="alert"></div>
+        <div class="surface cookies-quick-bar is-hidden" id="cookies-error-bar">
+          <span class="field-caption">This link may require your logged-in browser session. Try browser cookies:</span>
+          <div class="cookies-quick-controls">
+            <select id="quick-cookies-select" class="select-control select-sm">
+              <option value="none">None</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+            </select>
+            <button class="btn btn-primary btn-sm" id="btn-retry-with-cookies" type="button">Retry with cookies</button>
+          </div>
+        </div>
+
+        <!-- Instant Skeleton Loading Card (while analyzing) -->
+        <div class="surface preview-card preview-skeleton is-hidden" id="preview-skeleton" aria-busy="true" aria-label="Analyzing link">
+          <div class="preview-media skeleton-block"></div>
+          <div class="preview-body">
+            <div class="skeleton-row-sm">
+              <div class="skeleton-block skeleton-pill"></div>
+              <div class="skeleton-block skeleton-channel"></div>
+            </div>
+            <div class="skeleton-block skeleton-title"></div>
+            <div class="options-grid">
+              <div class="skeleton-block skeleton-input"></div>
+              <div class="skeleton-block skeleton-input"></div>
+              <div class="skeleton-block skeleton-input"></div>
+            </div>
+            <div class="preview-actions">
+              <div class="skeleton-block skeleton-btn"></div>
+              <div class="skeleton-block skeleton-btn-sm"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Single Video Preview & Options -->
+        <div class="surface preview-card is-hidden" id="preview-card">
+          <div class="preview-media">
+            <img id="preview-thumb" class="preview-thumb" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Media thumbnail" />
+            <span class="duration-badge tabular is-hidden" id="preview-duration"></span>
+          </div>
+
+          <div class="preview-body">
+            <div class="preview-meta-row">
+              <span class="platform-badge" id="preview-platform">YouTube</span>
+              <span class="channel-name" id="preview-channel">Channel</span>
+            </div>
+            <h2 class="preview-title" id="preview-title">Media title</h2>
+
+            <div class="options-grid">
+              <div class="field-group">
+                <label class="field-label" for="quality-select">Quality / Format</label>
+                <select id="quality-select" class="select-control"></select>
+                <div class="quality-telemetry tabular" id="quality-telemetry"></div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Clip trimmer</label>
+                <div class="trim-row">
+                  <input type="text" id="trim-from" class="input-control mono-num" placeholder="From 00:15" />
+                  <span class="trim-sep">-</span>
+                  <input type="text" id="trim-to" class="input-control mono-num" placeholder="To 00:45" />
+                  <button class="btn-icon-clear" id="btn-clear-trim" type="button" title="Clear trim" aria-label="Clear trim">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                </div>
+                <div class="trim-hint tabular is-hidden" id="trim-validation"></div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="sub-mode-select">Subtitles &amp; transcript</label>
+                <div class="sub-row">
+                  <select id="sub-mode-select" class="select-control">
+                    <option value="none">Off</option>
+                    <option value="srt">.srt subtitles</option>
+                    <option value="txt">Clean .txt transcript</option>
+                    <option value="both">Both (.srt + .txt)</option>
+                  </select>
+                  <select id="sub-lang-select" class="select-control">
+                    <option value="en">en</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="preview-actions">
+              <button class="btn btn-primary" id="btn-download" type="button" title="Download immediately (Ctrl+Enter)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Download</span>
+              </button>
+
+              <button class="btn btn-secondary" id="btn-add-queue" type="button" title="Add to queue and stay in preview">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="4" rx="1" />
+                  <rect x="3" y="10" width="18" height="4" rx="1" />
+                  <line x1="3" y1="18" x2="13" y2="18" />
+                </svg>
+                <span>+ Queue</span>
+              </button>
+
+              <button class="btn btn-secondary" id="btn-subs-only" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="16" y1="13" x2="8" y2="13" />
+                  <line x1="16" y1="17" x2="8" y2="17" />
+                </svg>
+                <span>Transcript only</span>
+              </button>
+
+              <button class="btn btn-ghost" id="btn-dismiss-preview" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Playlist Preview Panel -->
+        <div class="surface playlist-card is-hidden" id="playlist-card">
+          <div class="playlist-header">
+            <div class="playlist-title-block">
+              <div class="preview-meta-row">
+                <span class="platform-badge" id="pl-platform">YouTube</span>
+                <span class="channel-name tabular" id="pl-count">0 items</span>
+              </div>
+              <h2 class="preview-title" id="pl-title">Playlist title</h2>
+            </div>
+
+            <div class="playlist-actions">
+              <select id="pl-quality-select" class="select-control"></select>
+              <select id="pl-sub-select" class="select-control">
+                <option value="none">No subtitles</option>
+                <option value="srt">.srt</option>
+                <option value="txt">Clean .txt</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="btn-pl-toggle-all" type="button">Deselect all</button>
+              <button class="btn btn-primary btn-sm" id="btn-pl-queue" type="button">Queue selected</button>
+              <button class="btn btn-ghost btn-sm" id="btn-pl-close" type="button">Close</button>
+            </div>
+          </div>
+
+          <div class="playlist-smart-toolbar">
+            <div class="pl-filter-group">
+              <input type="search" id="pl-filter-input" class="input-control input-sm" placeholder="Filter playlist titles" />
+              <div class="pl-range-wrap">
+                <input type="text" id="pl-range-input" class="input-control input-sm mono-num" placeholder="Range 1-5, 8" />
+                <button class="btn btn-secondary btn-sm" id="btn-pl-apply-range" type="button">Apply</button>
+              </div>
+            </div>
+
+            <div class="pl-chips-group">
+              <button class="chip-btn" id="btn-pl-first5" type="button">First 5</button>
+              <button class="chip-btn" id="btn-pl-skip-history" type="button">Skip downloaded</button>
+              <button class="chip-btn" id="btn-pl-invert" type="button">Invert</button>
+              <span class="playlist-summary tabular" id="pl-summary">0 / 0 selected</span>
+            </div>
+          </div>
+
+          <div class="playlist-list" id="playlist-list"></div>
+        </div>
+
+        <!-- Download Queue -->
+        <section class="queue-section" id="queue-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <h3 class="section-title">Download queue</h3>
+              <span class="count-badge tabular" id="queue-count">0</span>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btn-clear-finished" type="button">Clear finished</button>
+          </div>
+
+          <div class="empty-state surface" id="queue-empty">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+              <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+            </svg>
+            <p class="empty-title">Queue is empty</p>
+            <p class="empty-sub">Paste or drop a YouTube, Instagram, TikTok, or Facebook link above to inspect formats or queue a download</p>
+          </div>
+
+          <div class="queue-list" id="queue-list"></div>
+        </section>
+      </section>
+
+      <!-- TAB 2: History -->
+      <section class="tab-panel" id="panel-history">
+        <div class="section-header">
+          <div class="section-title-group">
+            <h3 class="section-title">Completed downloads</h3>
+            <span class="count-badge tabular" id="history-panel-count">0</span>
+          </div>
+          <div class="history-toolbar">
+            <input type="search" id="history-search" class="input-control" placeholder="Filter by title or platform" />
+            <button class="btn btn-secondary btn-sm" id="btn-history-open-folder" type="button">Open folder</button>
+            <button class="btn btn-ghost btn-sm" id="btn-clear-history" type="button">Clear history</button>
+          </div>
+        </div>
+
+        <div class="filter-pills" id="history-platform-filters" role="tablist" aria-label="Filter history by platform"></div>
+
+        <div class="empty-state surface" id="history-empty">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <polyline points="12 6 12 12 16 14" />
+          </svg>
+          <p class="empty-title" id="history-empty-title">No completed downloads yet</p>
+          <p class="empty-sub" id="history-empty-sub">Finished videos, audio tracks, and transcripts appear here with direct AIPY Studio export</p>
+        </div>
+
+        <div class="history-list" id="history-list"></div>
+      </section>
+
+      <!-- TAB 3: Environment & Settings -->
+      <section class="tab-panel" id="panel-settings">
+        <div class="settings-grid">
+          <div class="surface settings-card">
+            <div class="card-header">
+              <div class="settings-title-stack">
+                <h3 class="section-title">Python &amp; media engine</h3>
+                <div class="engine-pill tabular" id="engine-status-pill" title="yt-dlp and FFmpeg status">
+                  <span class="status-dot" id="engine-dot"></span>
+                  <span id="engine-status-text">Checking engine</span>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button class="btn btn-secondary btn-sm" id="btn-recheck-env" type="button">Re-check</button>
+                <button class="btn btn-secondary btn-sm" id="btn-install-missing" type="button">Repair packages</button>
+                <button class="btn btn-secondary btn-sm" id="btn-settings-update-ytdlp" type="button">Update yt-dlp</button>
+              </div>
+            </div>
+            <div class="env-list" id="env-list"></div>
+          </div>
+
+          <div class="surface settings-card">
+            <div class="card-header">
+              <h3 class="section-title">Downloader preferences</h3>
+              <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">Save preferences</button>
+            </div>
+
+            <div class="form-stack">
+              <div class="field-group">
+                <label class="field-label" for="set-output-dir">Default save folder</label>
+                <div class="input-with-btn">
+                  <input type="text" id="set-output-dir" class="input-control" />
+                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-output" type="button">Change</button>
+                  <button class="btn btn-ghost btn-sm" id="btn-settings-open-folder" type="button">Open</button>
+                </div>
+              </div>
+
+              <div class="form-two-col">
+                <div class="field-group">
+                  <label class="field-label" for="set-default-format">Default quality</label>
+                  <select id="set-default-format" class="select-control">
+                    <option value="video_best">Best Available MP4</option>
+                    <option value="video_2160">4K MP4 (2160p)</option>
+                    <option value="video_1440">2K MP4 (1440p)</option>
+                    <option value="video_1080">1080p Full HD MP4</option>
+                    <option value="video_720">720p HD MP4</option>
+                    <option value="video_480">480p SD MP4</option>
+                    <option value="video_360">360p MP4</option>
+                    <option value="audio_mp3">Audio MP3 (320 kbps)</option>
+                    <option value="audio_m4a">Audio M4A (Best)</option>
+                    <option value="audio_wav">Audio WAV (Lossless)</option>
+                  </select>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="set-cookies">Default browser cookies</label>
+                  <select id="set-cookies" class="select-control">
+                    <option value="none">None</option>
+                    <option value="chrome">Chrome</option>
+                    <option value="edge">Edge</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="set-concurrent">Parallel downloads</label>
+                <select id="set-concurrent" class="select-control">
+                  <option value="1">1 at a time</option>
+                  <option value="2">2 parallel</option>
+                  <option value="3">3 parallel</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="set-studio-root">AIPY Video Studio folder</label>
+                <div class="input-with-btn">
+                  <input type="text" id="set-studio-root" class="input-control" />
+                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-studio" type="button">Change</button>
+                </div>
+              </div>
+
+              <label class="toggle-row" for="set-clipboard-autodetect">
+                <input type="checkbox" id="set-clipboard-autodetect" class="checkbox-control" checked />
+                <span class="toggle-copy">
+                  <span class="toggle-title">Clipboard auto-detect</span>
+                  <span class="toggle-sub">Detect copied media links silently when the window gains focus</span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Bulk Import Modal -->
+  <div class="modal-backdrop is-hidden" id="bulk-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
+    <div class="modal-dialog modal-dialog-wide surface">
+      <div class="modal-header">
+        <h3 class="section-title" id="bulk-modal-title">Bulk import links</h3>
+        <button class="btn-icon-clear" id="btn-close-bulk-modal" type="button" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field-group">
+          <div class="field-label-row">
+            <label class="field-label" for="bulk-urls-input">Links (one URL per line)</label>
+            <span class="bulk-count mono-num tabular" id="bulk-url-count">0 valid links</span>
+          </div>
+          <textarea
+            id="bulk-urls-input"
+            class="textarea-control mono-num"
+            rows="7"
+            placeholder="https://www.youtube.com/watch?v=...&#10;https://www.instagram.com/reel/...&#10;https://www.tiktok.com/@user/video/..."
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <div class="bulk-options-grid">
+          <div class="field-group">
+            <label class="field-label" for="bulk-quality-select">Quality / Format</label>
+            <select id="bulk-quality-select" class="select-control">
+              <option value="video_best">Best Available MP4</option>
+              <option value="video_2160">4K MP4 (2160p)</option>
+              <option value="video_1440">2K MP4 (1440p)</option>
+              <option value="video_1080" selected>1080p Full HD MP4</option>
+              <option value="video_720">720p HD MP4</option>
+              <option value="video_480">480p SD MP4</option>
+              <option value="video_360">360p MP4</option>
+              <option value="audio_mp3">Audio MP3 (320 kbps)</option>
+              <option value="audio_m4a">Audio M4A (Best)</option>
+              <option value="audio_wav">Audio WAV (Lossless)</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="bulk-cookies-select">Browser cookies</label>
+            <select id="bulk-cookies-select" class="select-control">
+              <option value="none">None</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="bulk-sub-select">Subtitles &amp; transcript</label>
+            <select id="bulk-sub-select" class="select-control">
+              <option value="none">Off</option>
+              <option value="srt">.srt subtitles</option>
+              <option value="txt">Clean .txt transcript</option>
+              <option value="both">Both (.srt + .txt)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btn-cancel-bulk-modal" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btn-bulk-queue-all" type="button">Queue all</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- AIPY Studio Bridge Modal -->
+  <div class="modal-backdrop is-hidden" id="studio-modal" role="dialog" aria-modal="true" aria-labelledby="studio-modal-title">
+    <div class="modal-dialog surface">
+      <div class="modal-header">
+        <h3 class="section-title" id="studio-modal-title">Send to AIPY Video Studio</h3>
+        <button class="btn-icon-clear" id="btn-close-studio-modal" type="button" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <p class="modal-file-label" id="studio-source-name">file.mp4</p>
+
+        <div class="field-group">
+          <label class="field-label" for="studio-project-select">Target Studio project</label>
+          <select id="studio-project-select" class="select-control"></select>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="studio-subdir-select">Asset destination</label>
+          <select id="studio-subdir-select" class="select-control">
+            <option value="auto">Auto (backgrounds for video, audio for audio, subtitles for text)</option>
+            <option value="backgrounds">assets/backgrounds</option>
+            <option value="audio">assets/audio</option>
+            <option value="subtitles">assets/subtitles</option>
+            <option value="imports">assets/imports</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btn-cancel-studio-modal" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btn-confirm-studio-send" type="button">Copy to project</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <div class="modal-backdrop is-hidden" id="shortcuts-modal" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title">
+    <div class="modal-dialog surface">
+      <div class="modal-header">
+        <h3 class="section-title" id="shortcuts-modal-title">Keyboard shortcuts</h3>
+        <button class="btn-icon-clear" id="btn-close-shortcuts-modal" type="button" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="shortcuts-list">
+          <div class="shortcut-row">
+            <span>Focus and select link box</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">L</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Paste clipboard and analyze</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Shift</kbd><kbd class="keycap">V</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Download or queue active item</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Enter</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Open bulk import</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">B</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Switch tabs (Downloader / History / Settings)</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Toggle shortcuts reference</span>
+            <span class="shortcut-keys"><kbd class="keycap">?</kbd> <span class="shortcut-or">or</span> <kbd class="keycap">Ctrl</kbd><kbd class="keycap">/</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>Close active dialog</span>
+            <span class="shortcut-keys"><kbd class="keycap">Esc</kbd></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-primary btn-sm" id="btn-done-shortcuts-modal" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+pywebview>=5.0
+yt-dlp>=2025.0.0
