@@ -139,14 +139,20 @@
         <!-- Inline Feedback Banner & Conditional Cookies Quick-Toggle -->
         <div class="inline-alert is-hidden" id="analyzer-error" role="alert"></div>
         <div class="surface cookies-quick-bar is-hidden" id="cookies-error-bar">
-          <span class="field-caption">This link may require your logged-in browser session. Try browser cookies:</span>
+          <span class="field-caption" id="cookies-error-caption">This link may require your logged-in session. Connect Instagram once or choose cookies:</span>
           <div class="cookies-quick-controls">
+            <button class="btn btn-primary btn-sm is-hidden" id="btn-connect-instagram-error" type="button">Connect Instagram</button>
             <select id="quick-cookies-select" class="select-control select-sm">
-              <option value="none">None</option>
+              <option value="none">Auto (IG Session)</option>
+              <option value="ig_session">Instagram Session</option>
+              <option value="firefox">Firefox</option>
               <option value="chrome">Chrome</option>
               <option value="edge">Edge</option>
+              <option value="brave">Brave</option>
+              <option value="cookies_file">cookies.txt file</option>
             </select>
-            <button class="btn btn-primary btn-sm" id="btn-retry-with-cookies" type="button">Retry with cookies</button>
+            <button class="btn btn-secondary btn-sm is-hidden" id="btn-browse-cookies-quick" type="button">Browse .txt</button>
+            <button class="btn btn-secondary btn-sm" id="btn-retry-with-cookies" type="button">Retry</button>
           </div>
         </div>
 
@@ -410,10 +416,39 @@
                 <div class="field-group">
                   <label class="field-label" for="set-cookies">Default browser cookies</label>
                   <select id="set-cookies" class="select-control">
-                    <option value="none">None</option>
+                    <option value="none">None (Auto IG Session)</option>
+                    <option value="ig_session">Connected Instagram Session</option>
+                    <option value="firefox">Firefox</option>
                     <option value="chrome">Chrome</option>
                     <option value="edge">Edge</option>
+                    <option value="brave">Brave</option>
+                    <option value="opera">Opera</option>
+                    <option value="vivaldi">Vivaldi</option>
+                    <option value="cookies_file">Custom cookies.txt file</option>
                   </select>
+                </div>
+              </div>
+
+              <div class="field-group is-hidden" id="set-cookies-file-group">
+                <label class="field-label" for="set-cookies-file">Custom Netscape cookies.txt</label>
+                <div class="input-with-btn">
+                  <input type="text" id="set-cookies-file" class="input-control" placeholder="Select exported cookies.txt..." readonly />
+                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-cookies" type="button">Browse</button>
+                </div>
+              </div>
+
+              <div class="ig-session-row" id="ig-session-box">
+                <div class="ig-session-info">
+                  <div class="ig-session-title-row">
+                    <span class="ig-status-dot" id="ig-status-dot"></span>
+                    <span class="toggle-title">Instagram session</span>
+                    <span class="tag" id="ig-status-badge">Not connected</span>
+                  </div>
+                  <span class="toggle-sub" id="ig-status-sub">Log in once inside the app to download any public, share, or login-gated reel automatically.</span>
+                </div>
+                <div class="ig-session-actions">
+                  <button class="btn btn-secondary btn-sm" id="btn-settings-connect-ig" type="button">Connect Instagram</button>
+                  <button class="btn btn-ghost btn-sm is-hidden" id="btn-settings-disconnect-ig" type="button">Disconnect</button>
                 </div>
               </div>
 
@@ -496,9 +531,13 @@
           <div class="field-group">
             <label class="field-label" for="bulk-cookies-select">Browser cookies</label>
             <select id="bulk-cookies-select" class="select-control">
-              <option value="none">None</option>
+              <option value="none">None (Auto IG Session)</option>
+              <option value="ig_session">Connected Instagram Session</option>
+              <option value="firefox">Firefox</option>
               <option value="chrome">Chrome</option>
               <option value="edge">Edge</option>
+              <option value="brave">Brave</option>
+              <option value="cookies_file">Custom cookies.txt file</option>
             </select>
           </div>
 

@@ -10,6 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from backend.env_check import find_ffmpeg
+from backend.ig_session import (
+    get_ig_cookies_file,
+    get_ig_session_status,
+    is_cookie_extraction_error,
+    is_instagram_auth_error,
+    resolve_cookie_options,
+)
 from backend.utils import (
     detect_platform,
     fetch_thumbnail_data_url,
@@ -20,7 +27,7 @@ from backend.utils import (
 
 _YTDLP_IMPORT_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
-_ANALYZE_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_ANALYZE_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 _ANALYZE_CACHE_TTL = 300.0
 _ANALYZE_CACHE_MAX = 48
 _THUMB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="thumb-proxy")
@@ -73,27 +80,36 @@ AUDIO_PRESETS = [
 ]
 
 
-def _friendly_ytdlp_error(exc: Exception, cookies_browser: str) -> str:
-    msg = str(exc)
-    lower = msg.lower()
-    if cookies_browser != "none" and (
-        "cookie" in lower
-        or "dpapi" in lower
-        or "could not copy" in lower
-        or "database is locked" in lower
-        or "permission" in lower
-    ):
-        return (
-            f"Could not read {cookies_browser.title()} cookies (browser may be open or locked by Windows). "
-            f"Close {cookies_browser.title()} completely and retry, or switch Cookies to None / the other browser. "
-            f"Detail: {msg}"
+def _friendly_ytdlp_error(exc: Exception, cookies_browser: str, platform: str = "") -> str:
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).strip()
+    if is_cookie_extraction_error(msg) and cookies_browser not in ("none", "ig_session", "cookies_file"):
+        hint = (
+            "Click 'Connect Instagram' below (no Chrome/Edge issues), "
+            "or switch to Firefox / a cookies.txt file."
+            if platform == "Instagram"
+            else f"Close {cookies_browser.title()} completely and retry, or switch to Firefox / a cookies.txt file."
         )
+        return (
+            f"Windows blocked reading {cookies_browser.title()} cookies (browser open or DPAPI encrypted). "
+            f"{hint}"
+        )
+    if is_instagram_auth_error(msg) or (platform == "Instagram" and "empty media response" in msg.lower()):
+        if get_ig_session_status()["connected"]:
+            return (
+                "Instagram rejected or expired the current session for this reel. "
+                "Try 'Connect Instagram' to refresh your login, or use Firefox / cookies.txt."
+            )
+        return (
+            "Instagram requires a logged-in session for this reel (or temporarily rate-limited anonymous access). "
+            "Click 'Connect Instagram' once to download any public or login-gated reel."
+        )
+    lower = msg.lower()
     if "sign in" in lower or "login" in lower or "private" in lower or "cookies" in lower:
         return (
-            f"This media requires login or cookies. Try selecting Chrome or Edge in Browser Cookies. "
+            "This media requires login or cookies. Try Connect Instagram, Firefox, or a cookies.txt file. "
             f"Detail: {msg}"
         )
-    return re.sub(r"\x1b\[[0-9;]*m", "", msg).strip()
+    return msg
 
 
 def _normalize_vcodec(raw: str | None) -> str:
@@ -474,14 +490,24 @@ def extract_subtitle_languages(info: dict[str, Any]) -> list[dict[str, Any]]:
     return langs[:25]
 
 
-def analyze_url(url: str, cookies_browser: str = "none") -> dict[str, Any]:
+def analyze_url(
+    url: str,
+    cookies_browser: str = "none",
+    cookies_file: str = "",
+) -> dict[str, Any]:
     """Inspect a single media URL or playlist using yt-dlp without downloading."""
     clean_url = (url or "").strip()
     if not is_valid_url(clean_url):
         return {"ok": False, "error": "Please enter a valid http:// or https:// link."}
 
+    platform = detect_platform(clean_url)
     cookies = (cookies_browser or "none").lower()
-    cache_key = (clean_url, cookies)
+    cookie_opts, source_tag = resolve_cookie_options(
+        clean_url,
+        cookies_browser=cookies,
+        cookies_file=cookies_file,
+    )
+    cache_key = (clean_url, cookies, source_tag)
     now = time.monotonic()
     with _CACHE_LOCK:
         cached = _ANALYZE_CACHE.get(cache_key)
@@ -496,38 +522,78 @@ def analyze_url(url: str, cookies_browser: str = "none") -> dict[str, Any]:
     ffmpeg_path, _ = find_ffmpeg()
     explicit_playlist = is_explicit_playlist_url(clean_url)
 
-    ydl_opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
-        "no_color": True,
-        "skip_download": True,
-        "extract_flat": "in_playlist" if explicit_playlist else False,
-        "noplaylist": not explicit_playlist,
-        "ignoreerrors": False,
-        "socket_timeout": 10,
-        "retries": 1,
-        "extractor_retries": 1,
-    }
-    if ffmpeg_path:
-        ydl_opts["ffmpeg_location"] = ffmpeg_path
-    if cookies in ("chrome", "edge"):
-        ydl_opts["cookiesfrombrowser"] = (cookies,)
+    def _build_analyze_opts(extra_cookie_opts: dict[str, Any]) -> dict[str, Any]:
+        opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "no_color": True,
+            "skip_download": True,
+            "extract_flat": "in_playlist" if explicit_playlist else False,
+            "noplaylist": not explicit_playlist,
+            "ignoreerrors": False,
+            "socket_timeout": 10,
+            "retries": 1,
+            "extractor_retries": 1,
+        }
+        if ffmpeg_path:
+            opts["ffmpeg_location"] = ffmpeg_path
+        opts.update(extra_cookie_opts)
+        return opts
 
+    info = None
+    last_exc: Exception | None = None
+    used_source_tag = source_tag
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(_build_analyze_opts(cookie_opts)) as ydl:
             info = ydl.extract_info(clean_url, download=False)
     except Exception as exc:
-        err_msg = _friendly_ytdlp_error(exc, cookies)
+        last_exc = exc
+        raw_err = str(exc)
+        # Fallback 1: On Instagram, if browser cookie extraction failed or anonymous failed and IG session exists, retry with IG session
+        ig_status = get_ig_session_status()
+        if (
+            platform == "Instagram"
+            and ig_status["connected"]
+            and used_source_tag != "ig_session"
+            and (is_cookie_extraction_error(raw_err) or is_instagram_auth_error(raw_err))
+        ):
+            try:
+                used_source_tag = "ig_session"
+                with yt_dlp.YoutubeDL(_build_analyze_opts({"cookiefile": ig_status["cookies_file"]})) as ydl:
+                    info = ydl.extract_info(clean_url, download=False)
+                    last_exc = None
+            except Exception as exc2:
+                last_exc = exc2
+        # Fallback 2: If Windows Chrome/Edge cookie extraction failed, retry once anonymously in case link is public
+        elif is_cookie_extraction_error(raw_err) and cookie_opts.get("cookiesfrombrowser"):
+            try:
+                used_source_tag = "none"
+                with yt_dlp.YoutubeDL(_build_analyze_opts({})) as ydl:
+                    info = ydl.extract_info(clean_url, download=False)
+                    last_exc = None
+            except Exception as exc2:
+                last_exc = exc2
+
+    if last_exc is not None:
+        err_msg = _friendly_ytdlp_error(last_exc, cookies, platform=platform)
+        raw_lower = str(last_exc).lower()
         lower_err = err_msg.lower()
-        needs_cookies = any(
-            kw in lower_err for kw in ("cookie", "login", "sign in", "private", "age", "403")
+        needs_cookies = (
+            is_cookie_extraction_error(raw_lower)
+            or is_instagram_auth_error(raw_lower)
+            or any(kw in lower_err for kw in ("cookie", "login", "sign in", "private", "age", "403"))
         )
-        return {"ok": False, "error": err_msg, "needs_cookies": needs_cookies}
+        needs_ig_login = platform == "Instagram" and needs_cookies
+        return {
+            "ok": False,
+            "error": err_msg,
+            "platform": platform,
+            "needs_cookies": needs_cookies,
+            "needs_instagram_login": needs_ig_login,
+        }
 
     if not info:
         return {"ok": False, "error": "No media information returned for this URL."}
-
-    platform = detect_platform(clean_url)
     is_playlist = info.get("_type") == "playlist" or bool(info.get("entries"))
 
     if is_playlist:
@@ -614,6 +680,7 @@ def analyze_url(url: str, cookies_browser: str = "none") -> dict[str, Any]:
             "thumbnail": first_thumb,
             "qualities": playlist_qualities,
             "subtitles": [{"code": "en", "label": "English (en)", "auto": False}],
+            "cookie_source": used_source_tag,
         }
         with _CACHE_LOCK:
             if len(_ANALYZE_CACHE) >= _ANALYZE_CACHE_MAX:
@@ -656,6 +723,7 @@ def analyze_url(url: str, cookies_browser: str = "none") -> dict[str, Any]:
         "thumbnail_needs_proxy": thumb_needs_proxy,
         "qualities": qualities,
         "subtitles": subtitles,
+        "cookie_source": used_source_tag,
     }
     with _CACHE_LOCK:
         if len(_ANALYZE_CACHE) >= _ANALYZE_CACHE_MAX:

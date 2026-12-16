@@ -73,9 +73,11 @@ jobs:
             --collect-all webview `
             --collect-all pythonnet `
             --collect-all clr_loader `
+            --collect-all curl_cffi `
             --copy-metadata pywebview `
             --copy-metadata yt-dlp `
             --hidden-import yt_dlp `
+            --hidden-import curl_cffi `
             app.py
           if (-not (Test-Path "dist\AIPY-Media-Grabber.exe")) {
             throw "Expected dist\AIPY-Media-Grabber.exe was not generated"

@@ -541,5 +541,137 @@ class TestAnalyzerTelemetryAndStorageSettings(unittest.TestCase):
             api.queue.shutdown()
 
 
+class TestInstagramSessionAndFallbacks(unittest.TestCase):
+    def test_netscape_cookie_write_and_ytdlp_load(self) -> None:
+        from http.cookies import SimpleCookie
+        from yt_dlp.cookies import YoutubeDLCookieJar
+        from backend.ig_session import (
+            clear_ig_session,
+            get_ig_session_status,
+            resolve_cookie_options,
+            write_netscape_cookies,
+        )
+
+        sc1 = SimpleCookie()
+        sc1["sessionid"] = "abc123%3Axyz"
+        sc1["sessionid"]["domain"] = ".instagram.com"
+        sc1["sessionid"]["path"] = "/"
+        sc1["sessionid"]["secure"] = True
+        sc1["sessionid"]["expires"] = "Wed, 01 Dec 2027 12:00:00 GMT"
+
+        sc2 = SimpleCookie()
+        sc2["ds_user_id"] = "987654321"
+        sc2["ds_user_id"]["domain"] = ".instagram.com"
+        sc2["ds_user_id"]["path"] = "/"
+
+        sc_other = SimpleCookie()
+        sc_other["unrelated"] = "skipme"
+        sc_other["unrelated"]["domain"] = ".example.com"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cookie_path = Path(tmp) / "instagram_cookies.txt"
+            meta = write_netscape_cookies([sc1, sc2, sc_other], target_path=cookie_path)
+            self.assertTrue(meta["connected"])
+            self.assertTrue(meta["has_sessionid"])
+            self.assertEqual(meta["user_id"], "987654321")
+            self.assertEqual(meta["cookie_count"], 2)
+
+            jar = YoutubeDLCookieJar(str(cookie_path))
+            jar.load(ignore_discard=True, ignore_expires=True)
+            names = {c.name: c.value for c in jar}
+            self.assertEqual(names.get("sessionid"), "abc123%3Axyz")
+            self.assertEqual(names.get("ds_user_id"), "987654321")
+            self.assertNotIn("unrelated", names)
+
+            status = get_ig_session_status(cookie_path)
+            self.assertTrue(status["connected"])
+
+            # Default cookies_browser='none' automatically selects ig_session for Instagram
+            ig_opts, ig_tag = resolve_cookie_options(
+                "https://www.instagram.com/share/EPNWvfVi3",
+                cookies_browser="none",
+                ig_cookies_path=cookie_path,
+            )
+            self.assertEqual(ig_tag, "ig_session")
+            self.assertEqual(ig_opts["cookiefile"], str(cookie_path))
+
+            # Non-Instagram URL stays anonymous under 'none'
+            yt_opts, yt_tag = resolve_cookie_options(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                cookies_browser="none",
+                ig_cookies_path=cookie_path,
+            )
+            self.assertEqual(yt_tag, "none")
+            self.assertEqual(yt_opts, {})
+
+            cleared = clear_ig_session(cookie_path)
+            self.assertFalse(cleared["connected"])
+
+    def test_analyzer_instagram_dpapi_fallback_and_auth_flag(self) -> None:
+        from backend.analyzer import analyze_url, clear_analyze_cache
+
+        clear_analyze_cache()
+        fake_ytdlp = types.ModuleType("yt_dlp")
+        seen_opts: list[dict] = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+                seen_opts.append(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                if self.opts.get("cookiesfrombrowser"):
+                    raise RuntimeError("ERROR: Failed to decrypt with DPAPI.")
+                if self.opts.get("cookiefile") == "FAKE_IG_COOKIES":
+                    return {
+                        "id": "DgsLIAiBaxK",
+                        "title": "Video by creator",
+                        "uploader": "creator",
+                        "duration": 18,
+                        "formats": [{"format_id": "1", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 1080, "width": 608}],
+                    }
+                raise RuntimeError("ERROR: [Instagram] DgsLIAiBaxK: Instagram sent an empty media response.")
+
+        fake_ytdlp.YoutubeDL = FakeYDL
+
+        with mock.patch.dict(sys.modules, {"yt_dlp": fake_ytdlp}), mock.patch(
+            "backend.analyzer.find_ffmpeg", return_value=(None, None)
+        ):
+            # Without connected IG session, reports needs_instagram_login=True cleanly
+            with mock.patch(
+                "backend.analyzer.get_ig_session_status",
+                return_value={"connected": False, "cookies_file": ""},
+            ), mock.patch(
+                "backend.ig_session.get_ig_session_status",
+                return_value={"connected": False, "cookies_file": ""},
+            ):
+                res_fail = analyze_url("https://www.instagram.com/share/EPNWvfVi3", cookies_browser="edge")
+                self.assertFalse(res_fail["ok"])
+                self.assertTrue(res_fail["needs_cookies"])
+                self.assertTrue(res_fail["needs_instagram_login"])
+                self.assertIn("Connect Instagram", res_fail["error"])
+
+            clear_analyze_cache()
+            # With connected IG session, edge DPAPI error falls back cleanly to cookiefile
+            with mock.patch(
+                "backend.analyzer.get_ig_session_status",
+                return_value={"connected": True, "cookies_file": "FAKE_IG_COOKIES"},
+            ), mock.patch(
+                "backend.ig_session.get_ig_session_status",
+                return_value={"connected": True, "cookies_file": "FAKE_IG_COOKIES"},
+            ):
+                res_ok = analyze_url("https://www.instagram.com/share/EPNWvfVi3", cookies_browser="edge")
+                self.assertTrue(res_ok["ok"])
+                self.assertEqual(res_ok["id"], "DgsLIAiBaxK")
+                self.assertEqual(res_ok["cookie_source"], "ig_session")
+                self.assertTrue(any(o.get("cookiefile") == "FAKE_IG_COOKIES" for o in seen_opts))
+
+
 if __name__ == "__main__":
     unittest.main()

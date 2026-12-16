@@ -37,6 +37,8 @@
     seenClipboardSignatures: new Set(),
     activeClipboard: null,
     playlistSelectionKeys: new Set(),
+    instagramSession: { connected: false },
+    pendingIgRetry: null,
   };
 
   // Per-job presentation pacing state for smooth visual phase transitions
@@ -476,11 +478,22 @@
 
     const defaultFmt = settings.default_format || "video_1080";
     const cookiesBrowser = settings.cookies_browser || "none";
+    const cookiesFile = settings.cookies_file || "";
 
     if (el("set-output-dir")) el("set-output-dir").value = outDir;
     if (el("set-default-format")) el("set-default-format").value = defaultFmt;
     if (el("set-cookies")) el("set-cookies").value = cookiesBrowser;
+    if (el("set-cookies-file")) el("set-cookies-file").value = cookiesFile;
+    if (el("set-cookies-file-group")) {
+      el("set-cookies-file-group").classList.toggle(
+        "is-hidden",
+        cookiesBrowser !== "cookies_file" && !cookiesFile
+      );
+    }
     if (el("quick-cookies-select")) el("quick-cookies-select").value = cookiesBrowser;
+    if (el("btn-browse-cookies-quick")) {
+      el("btn-browse-cookies-quick").classList.toggle("is-hidden", cookiesBrowser !== "cookies_file");
+    }
     if (el("set-concurrent")) el("set-concurrent").value = String(settings.max_concurrent || 2);
     if (el("set-studio-root")) el("set-studio-root").value = settings.studio_root || "";
     if (el("set-clipboard-autodetect")) {
@@ -492,9 +505,36 @@
     }
   }
 
-  function showAnalyzerError(msg, { needsCookies = false } = {}) {
+  function renderInstagramSession(session) {
+    const data = session || { connected: false };
+    state.instagramSession = data;
+    const dot = el("ig-status-dot");
+    const badge = el("ig-status-badge");
+    const sub = el("ig-status-sub");
+    const btnConnect = el("btn-settings-connect-ig");
+    const btnDisconnect = el("btn-settings-disconnect-ig");
+
+    if (dot) dot.classList.toggle("is-connected", Boolean(data.connected));
+    if (badge) {
+      badge.textContent = data.connected ? "Connected" : "Not connected";
+      badge.className = data.connected ? "tag is-done" : "tag";
+    }
+    if (sub) {
+      sub.textContent = data.connected
+        ? `Session active (${data.cookie_count || 0} cookies saved${data.updated_at ? `, ${data.updated_at}` : ""}). Public & login-gated Instagram reels use this automatically.`
+        : "Log in once inside the app to download any public, share, or login-gated reel automatically.";
+    }
+    if (btnConnect) btnConnect.textContent = data.connected ? "Reconnect" : "Connect Instagram";
+    if (btnDisconnect) btnDisconnect.classList.toggle("is-hidden", !data.connected);
+  }
+
+  function showAnalyzerError(msg, { needsCookies = false, needsInstagramLogin = false } = {}) {
     const box = el("analyzer-error");
     const cookieBar = el("cookies-error-bar");
+    const igBtn = el("btn-connect-instagram-error");
+    const captionEl = el("cookies-error-caption");
+    const quickSelect = el("quick-cookies-select");
+    const browseBtn = el("btn-browse-cookies-quick");
     if (!msg) {
       box.classList.add("is-hidden");
       box.textContent = "";
@@ -505,9 +545,25 @@
     box.classList.remove("is-hidden");
     if (cookieBar) {
       if (needsCookies) {
-        if (el("quick-cookies-select")) {
+        if (igBtn) {
+          igBtn.classList.toggle("is-hidden", !needsInstagramLogin);
+          igBtn.textContent = state.instagramSession?.connected ? "Reconnect Instagram" : "Connect Instagram";
+        }
+        if (captionEl) {
+          captionEl.textContent = needsInstagramLogin
+            ? "Connect your Instagram account once inside the app (recommended), or pick cookies:"
+            : "This link may require your logged-in browser session. Try browser cookies:";
+        }
+        if (quickSelect) {
           const cur = getDefaultCookies();
-          el("quick-cookies-select").value = cur === "none" ? "chrome" : cur;
+          if (cur === "none") {
+            quickSelect.value = state.instagramSession?.connected ? "ig_session" : "firefox";
+          } else {
+            quickSelect.value = cur;
+          }
+        }
+        if (browseBtn && quickSelect) {
+          browseBtn.classList.toggle("is-hidden", quickSelect.value !== "cookies_file");
         }
         cookieBar.classList.remove("is-hidden");
         triggerEnterAnimation(cookieBar);
@@ -830,10 +886,17 @@
         `<button class="btn btn-ghost btn-sm" data-action="remove" data-id="${escapeHtml(job.job_id)}" type="button">Remove</button>`,
       ].join("");
     }
-    return [
+    const actions = [];
+    if (job.status === "error" && (job.needs_instagram_login || job.platform === "Instagram")) {
+      actions.push(
+        `<button class="btn btn-primary btn-sm" data-action="connect-ig-retry" data-id="${escapeHtml(job.job_id)}" type="button">${state.instagramSession?.connected ? "Reconnect IG &amp; Retry" : "Connect IG &amp; Retry"}</button>`
+      );
+    }
+    actions.push(
       `<button class="btn btn-secondary btn-sm" data-action="retry" data-id="${escapeHtml(job.job_id)}" type="button">Retry</button>`,
-      `<button class="btn btn-ghost btn-sm" data-action="remove" data-id="${escapeHtml(job.job_id)}" type="button">Remove</button>`,
-    ].join("");
+      `<button class="btn btn-ghost btn-sm" data-action="remove" data-id="${escapeHtml(job.job_id)}" type="button">Remove</button>`
+    );
+    return actions.join("");
   }
 
   function buildPhaseStepperMarkup() {
@@ -1347,6 +1410,37 @@
     }
   };
 
+  window.__onInstagramSessionUpdate = async function (session) {
+    renderInstagramSession(session);
+    if (session && session.connected) {
+      showToast("Instagram connected! Retrying...", "ok");
+      const pending = state.pendingIgRetry;
+      state.pendingIgRetry = null;
+      if (pending && pending.type === "analyze") {
+        await runAnalyze();
+      } else if (pending && pending.type === "job" && pending.jobId) {
+        const res = await api().retry_job(pending.jobId);
+        if (res?.job) window.__onJobUpdate(res.job);
+      }
+    } else if (session && session.cancelled) {
+      state.pendingIgRetry = null;
+    }
+  };
+
+  async function startInstagramConnect(retryContext = null, forceRelogin = false) {
+    state.pendingIgRetry = retryContext;
+    const bridge = api();
+    if (!bridge || typeof bridge.connect_instagram !== "function") {
+      showToast("Instagram login window is unavailable in this mode", "error");
+      return;
+    }
+    const res = await bridge.connect_instagram(Boolean(forceRelogin));
+    if (res && !res.ok) {
+      state.pendingIgRetry = null;
+      showToast(res.error || "Could not open Instagram login window", "error");
+    }
+  }
+
   async function refreshHistoryOnly() {
     try {
       const hist = await api().get_history();
@@ -1388,6 +1482,7 @@
       if (!res || !res.ok) {
         showAnalyzerError(res?.error || "Failed to analyze link", {
           needsCookies: Boolean(res?.needs_cookies),
+          needsInstagramLogin: Boolean(res?.needs_instagram_login),
         });
         return;
       }
@@ -2063,10 +2158,37 @@
       updateQualityTelemetry();
     });
 
+    el("btn-connect-instagram-error")?.addEventListener("click", () => {
+      const force = Boolean(state.instagramSession?.connected);
+      startInstagramConnect({ type: "analyze" }, force);
+    });
+
+    el("quick-cookies-select")?.addEventListener("change", () => {
+      const val = el("quick-cookies-select")?.value || "none";
+      el("btn-browse-cookies-quick")?.classList.toggle("is-hidden", val !== "cookies_file");
+    });
+
+    el("btn-browse-cookies-quick")?.addEventListener("click", async () => {
+      const res = await api().pick_cookies_file();
+      if (res?.ok && res.settings) {
+        renderSettings(res.settings);
+        showToast("cookies.txt loaded", "ok");
+        runAnalyze();
+      } else if (res?.error) {
+        showToast(res.error, "error");
+      }
+    });
+
     el("btn-retry-with-cookies")?.addEventListener("click", async () => {
-      const chosen = el("quick-cookies-select")?.value || "chrome";
-      const res = await api().update_settings({ cookies_browser: chosen });
-      if (res?.settings) renderSettings(res.settings);
+      const chosen = el("quick-cookies-select")?.value || "firefox";
+      if (chosen === "cookies_file" && !(state.settings?.cookies_file || "").trim()) {
+        const pickRes = await api().pick_cookies_file();
+        if (!pickRes?.ok) return;
+        if (pickRes.settings) renderSettings(pickRes.settings);
+      } else {
+        const res = await api().update_settings({ cookies_browser: chosen });
+        if (res?.settings) renderSettings(res.settings);
+      }
       runAnalyze();
     });
 
@@ -2171,6 +2293,9 @@
       if (action === "cancel") {
         const res = await api().cancel_job(id);
         if (res?.job) window.__onJobUpdate(res.job);
+      } else if (action === "connect-ig-retry") {
+        const force = Boolean(state.instagramSession?.connected);
+        await startInstagramConnect({ type: "job", jobId: id }, force);
       } else if (action === "retry") {
         const res = await api().retry_job(id);
         if (res?.job) window.__onJobUpdate(res.job);
@@ -2297,12 +2422,45 @@
       showToast(res?.message || "Done", res?.ok ? "ok" : "error");
     });
 
+    el("set-cookies")?.addEventListener("change", () => {
+      const browserVal = el("set-cookies")?.value || "none";
+      const fileVal = el("set-cookies-file")?.value || "";
+      el("set-cookies-file-group")?.classList.toggle(
+        "is-hidden",
+        browserVal !== "cookies_file" && !fileVal
+      );
+    });
+
+    el("btn-set-browse-cookies")?.addEventListener("click", async () => {
+      const res = await api().pick_cookies_file();
+      if (res?.ok && res.settings) {
+        renderSettings(res.settings);
+        showToast("cookies.txt file updated", "ok");
+      } else if (res?.error) {
+        showToast(res.error, "error");
+      }
+    });
+
+    el("btn-settings-connect-ig")?.addEventListener("click", () => {
+      const force = Boolean(state.instagramSession?.connected);
+      startInstagramConnect(null, force);
+    });
+
+    el("btn-settings-disconnect-ig")?.addEventListener("click", async () => {
+      const res = await api().disconnect_instagram();
+      if (res?.ok) {
+        renderInstagramSession(res.instagram_session);
+        showToast("Instagram session disconnected", "ok");
+      }
+    });
+
     el("btn-save-settings").addEventListener("click", async () => {
       const btn = el("btn-save-settings");
       const res = await api().update_settings({
         output_dir: el("set-output-dir").value.trim(),
         default_format: el("set-default-format").value,
         cookies_browser: el("set-cookies").value,
+        cookies_file: el("set-cookies-file")?.value.trim() || "",
         max_concurrent: Number(el("set-concurrent").value),
         studio_root: el("set-studio-root").value.trim(),
         clipboard_autodetect: Boolean(el("set-clipboard-autodetect").checked),
@@ -2424,6 +2582,7 @@
     const data = await api().get_bootstrap();
     renderEnvironment(data.environment);
     renderSettings(data.settings);
+    renderInstagramSession(data.instagram_session);
     state.history = data.history || [];
     state.queue = [];
     (data.queue || []).forEach((job) => {

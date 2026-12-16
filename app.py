@@ -8,12 +8,19 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
-from backend.analyzer import analyze_url, _get_ytdlp
+from backend.analyzer import analyze_url, clear_analyze_cache, _get_ytdlp
 from backend.downloader import QueueManager
 from backend.env_check import check_environment, install_missing_packages, update_ytdlp
+from backend.ig_session import (
+    clear_ig_session,
+    get_ig_session_status,
+    get_webview_storage_dir,
+    write_netscape_cookies,
+)
 from backend.storage import StorageManager
 from backend.studio_bridge import list_studio_projects, send_file_to_project
 from backend.utils import extract_urls_from_text, fetch_thumbnail_data_url, read_windows_clipboard_text
@@ -41,6 +48,8 @@ class GrabberApi:
         self.storage = StorageManager()
         self._window: Any = None
         self._window_lock = threading.Lock()
+        self._ig_login_window: Any = None
+        self._ig_login_lock = threading.Lock()
         self._closing_event = threading.Event()
         self._is_maximized = False
         self.queue = QueueManager(self.storage, on_update=self._on_job_update)
@@ -53,6 +62,14 @@ class GrabberApi:
 
     def _on_window_closing(self) -> None:
         self._closing_event.set()
+        with self._ig_login_lock:
+            ig_win = self._ig_login_window
+            self._ig_login_window = None
+        if ig_win is not None:
+            try:
+                ig_win.destroy()
+            except Exception:
+                pass
         self.queue.shutdown()
 
     def _on_window_closed(self) -> None:
@@ -77,6 +94,12 @@ class GrabberApi:
         payload = json.dumps(job_dict, ensure_ascii=False)
         self._safe_eval_js(f"window.__onJobUpdate && window.__onJobUpdate({payload});")
 
+    def _emit_ig_session_update(self, status: dict[str, Any]) -> None:
+        payload = json.dumps(status, ensure_ascii=False)
+        self._safe_eval_js(
+            f"window.__onInstagramSessionUpdate && window.__onInstagramSessionUpdate({payload});"
+        )
+
     def get_bootstrap(self) -> dict[str, Any]:
         settings = self.storage.get_settings()
         return {
@@ -85,6 +108,7 @@ class GrabberApi:
             "queue": self.queue.list_jobs(),
             "history": self.storage.get_history(),
             "studio": list_studio_projects(settings.get("studio_root", "")),
+            "instagram_session": get_ig_session_status(),
         }
 
     def check_environment(self) -> dict[str, Any]:
@@ -96,8 +120,156 @@ class GrabberApi:
     def update_ytdlp(self) -> dict[str, Any]:
         return update_ytdlp()
 
-    def analyze_url(self, url: str, cookies_browser: str = "none") -> dict[str, Any]:
-        return analyze_url(url, cookies_browser)
+    def analyze_url(
+        self,
+        url: str,
+        cookies_browser: str = "none",
+        cookies_file: str = "",
+    ) -> dict[str, Any]:
+        effective_file = cookies_file or self.storage.get_settings().get("cookies_file", "")
+        return analyze_url(url, cookies_browser, cookies_file=effective_file)
+
+    def get_instagram_session(self) -> dict[str, Any]:
+        return get_ig_session_status()
+
+    def connect_instagram(self, force_relogin: bool = False) -> dict[str, Any]:
+        """Open an embedded WebView2 window for 1-click Instagram login and cookie capture."""
+        import webview  # type: ignore
+
+        with self._window_lock:
+            main_win = self._window
+        if main_win is None or self._closing_event.is_set():
+            return {"ok": False, "error": "Window is not active."}
+
+        with self._ig_login_lock:
+            existing = self._ig_login_window
+        if existing is not None:
+            return {"ok": True, "already_open": True}
+
+        if force_relogin:
+            clear_ig_session()
+            clear_analyze_cache()
+            self._clear_webview_instagram_cookies()
+
+        closed_event = threading.Event()
+        captured_result: dict[str, Any] = {"done": False}
+        login_url = "https://www.instagram.com/accounts/login/"
+
+        ig_win = webview.create_window(
+            title="Connect Instagram — AIPY Media Grabber",
+            url=login_url,
+            width=480,
+            height=700,
+            min_size=(400, 560),
+            resizable=True,
+            background_color="#141415",
+            text_select=True,
+        )
+
+        with self._ig_login_lock:
+            self._ig_login_window = ig_win
+
+        def on_ig_closed() -> None:
+            closed_event.set()
+            with self._ig_login_lock:
+                if self._ig_login_window is ig_win:
+                    self._ig_login_window = None
+            if not captured_result.get("done"):
+                status = get_ig_session_status()
+                status["cancelled"] = not status.get("connected", False)
+                self._emit_ig_session_update(status)
+
+        ig_win.events.closed += on_ig_closed
+
+        def watch_cookies() -> None:
+            time.sleep(1.2)
+            while not closed_event.is_set() and not self._closing_event.is_set():
+                try:
+                    raw_cookies = ig_win.get_cookies()
+                except Exception:
+                    raw_cookies = None
+                if raw_cookies:
+                    meta = write_netscape_cookies(raw_cookies)
+                    if meta.get("connected"):
+                        captured_result["done"] = True
+                        clear_analyze_cache()
+                        self._emit_ig_session_update(meta)
+                        try:
+                            ig_win.destroy()
+                        except Exception:
+                            pass
+                        return
+                closed_event.wait(timeout=1.1)
+
+        watcher = threading.Thread(target=watch_cookies, daemon=True, name="ig-cookie-watch")
+        watcher.start()
+        return {"ok": True, "opened": True}
+
+    def _clear_webview_instagram_cookies(self) -> None:
+        with self._window_lock:
+            win = self._window
+        if win is None:
+            return
+        try:
+            from webview.platforms.winforms import BrowserView  # type: ignore
+            import System  # type: ignore
+
+            browser = BrowserView.instances.get(win.uid)
+            if browser is None:
+                return
+            wv = getattr(getattr(browser, "webview", None), "webview", None)
+            if wv is None or getattr(wv, "CoreWebView2", None) is None:
+                return
+            cm = wv.CoreWebView2.CookieManager
+
+            def _wipe() -> None:
+                try:
+                    cm.DeleteCookiesWithDomainAndPath("sessionid", ".instagram.com", "/")
+                    cm.DeleteCookiesWithDomainAndPath("ds_user_id", ".instagram.com", "/")
+                    cm.DeleteCookiesWithDomainAndPath("csrftoken", ".instagram.com", "/")
+                except Exception:
+                    pass
+
+            browser.Invoke(System.Action(_wipe))
+        except Exception:
+            pass
+
+    def disconnect_instagram(self) -> dict[str, Any]:
+        status = clear_ig_session()
+        self._clear_webview_instagram_cookies()
+        clear_analyze_cache()
+        self._emit_ig_session_update(status)
+        return {"ok": True, "instagram_session": status}
+
+    def pick_cookies_file(self) -> dict[str, Any]:
+        import webview  # type: ignore
+
+        with self._window_lock:
+            win = self._window
+        if win is None or self._closing_event.is_set():
+            return {"ok": False, "error": "Window is not active."}
+
+        dialog_type = getattr(webview, "OPEN_DIALOG", None)
+        if dialog_type is None and hasattr(webview, "FileDialog"):
+            dialog_type = webview.FileDialog.OPEN
+
+        result = win.create_file_dialog(
+            dialog_type,
+            directory=str(Path.home()),
+            allow_multiple=False,
+            file_types=("Cookies file (*.txt)", "All files (*.*)"),
+        )
+        if not result:
+            return {"ok": False, "cancelled": True}
+        chosen = result[0] if isinstance(result, (list, tuple)) else str(result)
+        if not chosen or not os.path.isfile(chosen):
+            return {"ok": False, "error": "Selected cookies file could not be found."}
+
+        settings = self.storage.update_settings(
+            {"cookies_file": chosen, "cookies_browser": "cookies_file"}
+        )
+        clear_analyze_cache()
+        return {"ok": True, "cookies_file": chosen, "settings": settings}
 
     def fetch_thumbnail_proxy(self, url: str) -> dict[str, Any]:
         data_url = fetch_thumbnail_data_url(url, timeout=6)
@@ -238,6 +410,8 @@ class GrabberApi:
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         settings = self.storage.update_settings(patch or {})
         self.queue.set_max_concurrent(settings.get("max_concurrent", 2))
+        if patch and ("cookies_browser" in patch or "cookies_file" in patch):
+            clear_analyze_cache()
         return {"ok": True, "settings": settings}
 
     def read_clipboard_links(self) -> dict[str, Any]:
@@ -355,7 +529,13 @@ def main() -> int:
 
     debug_mode = "--debug" in sys.argv
     icon_arg = str(APP_ICON) if APP_ICON.is_file() else None
-    webview.start(gui="edgechromium", debug=debug_mode, icon=icon_arg)
+    webview.start(
+        gui="edgechromium",
+        debug=debug_mode,
+        icon=icon_arg,
+        private_mode=False,
+        storage_path=str(get_webview_storage_dir()),
+    )
     return 0
 
 

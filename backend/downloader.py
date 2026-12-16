@@ -14,6 +14,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.env_check import find_ffmpeg, find_ffprobe
+from backend.ig_session import (
+    get_ig_session_status,
+    is_cookie_extraction_error,
+    is_instagram_auth_error,
+    resolve_cookie_options,
+)
 from backend.storage import StorageManager
 from backend.utils import (
     clean_subtitle_to_txt,
@@ -187,6 +193,7 @@ class DownloadJob:
     subtitle_mode: str  # none | srt | txt | both
     subtitle_lang: str
     output_dir: str
+    cookies_file: str = ""
     status: str = "queued"  # queued | downloading | processing | done | cancelled | error
     phase: str = "queued"  # queued | fetching | downloading | merging | done | cancelled | error
     phase_step: int = 0  # 0..4
@@ -198,6 +205,8 @@ class DownloadJob:
     output_path: str = ""
     subtitle_path: str = ""
     error_message: str = ""
+    needs_cookies: bool = False
+    needs_instagram_login: bool = False
     duration_text: str = "--:--"
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -212,6 +221,7 @@ class DownloadJob:
             "format_preset": self.format_preset,
             "format_label": PRESET_LABELS.get(self.format_preset, self.format_preset),
             "cookies_browser": self.cookies_browser,
+            "cookies_file": self.cookies_file,
             "trim_start": self.trim_start,
             "trim_end": self.trim_end,
             "subtitle_mode": self.subtitle_mode,
@@ -228,6 +238,8 @@ class DownloadJob:
             "output_path": self.output_path,
             "subtitle_path": self.subtitle_path,
             "error_message": self.error_message,
+            "needs_cookies": self.needs_cookies,
+            "needs_instagram_login": self.needs_instagram_login,
             "duration_text": self.duration_text,
             "created_at": self.created_at,
         }
@@ -308,6 +320,7 @@ class QueueManager:
             thumbnail=payload.get("thumbnail") or "",
             format_preset=preset,
             cookies_browser=(payload.get("cookies_browser") or settings.get("cookies_browser") or "none").lower(),
+            cookies_file=(payload.get("cookies_file") or settings.get("cookies_file") or "").strip(),
             trim_start=trim_start,
             trim_end=trim_end,
             subtitle_mode=subtitle_mode,
@@ -344,6 +357,7 @@ class QueueManager:
         return {"ok": True, "job": job.to_dict()}
 
     def retry_job(self, job_id: str) -> dict[str, Any]:
+        settings = self.storage.get_settings()
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -351,6 +365,10 @@ class QueueManager:
             if job.status in ("queued", "downloading", "processing"):
                 return {"ok": False, "error": "Job is already active."}
             job.cancel_event = threading.Event()
+            # Refresh cookie preferences from latest settings if previous failure was cookie/auth related
+            if job.needs_cookies or job.needs_instagram_login:
+                job.cookies_browser = (settings.get("cookies_browser") or "none").lower()
+                job.cookies_file = (settings.get("cookies_file") or "").strip()
             job.status = "queued"
             job.phase = "queued"
             job.phase_step = 0
@@ -358,6 +376,8 @@ class QueueManager:
             job.speed_text = "--"
             job.eta_text = "--"
             job.error_message = ""
+            job.needs_cookies = False
+            job.needs_instagram_login = False
             job.status_detail = "Queued (retry)"
         self._emit(job, force=True)
         self._executor.submit(self._run_job, job.job_id)
@@ -422,6 +442,18 @@ class QueueManager:
                     job.eta_text = "--"
                 self._emit(job, force=True)
             except Exception as exc:
+                from backend.analyzer import _friendly_ytdlp_error
+
+                raw_err = str(exc)
+                friendly = _friendly_ytdlp_error(exc, job.cookies_browser, platform=job.platform)
+                raw_low = raw_err.lower()
+                friendly_low = friendly.lower()
+                needs_cookies = (
+                    is_cookie_extraction_error(raw_low)
+                    or is_instagram_auth_error(raw_low)
+                    or any(kw in friendly_low for kw in ("cookie", "login", "sign in", "private", "age", "403"))
+                )
+                needs_ig = job.platform == "Instagram" and needs_cookies
                 with self._lock:
                     if job.cancel_event.is_set():
                         job.status = "cancelled"
@@ -430,7 +462,9 @@ class QueueManager:
                     else:
                         job.status = "error"
                         job.phase = "error"
-                        job.error_message = str(exc)
+                        job.error_message = friendly
+                        job.needs_cookies = needs_cookies
+                        job.needs_instagram_login = needs_ig
                         job.status_detail = "Failed"
                     job.speed_text = "--"
                     job.eta_text = "--"
@@ -582,7 +616,16 @@ class QueueManager:
         out_dir.mkdir(parents=True, exist_ok=True)
         outtmpl = str(out_dir / "%(title).110B [%(id)s].%(ext)s")
 
-        def build_opts(use_download_ranges: bool) -> dict[str, Any]:
+        cookie_opts, cookie_source = resolve_cookie_options(
+            job.url,
+            cookies_browser=job.cookies_browser,
+            cookies_file=job.cookies_file,
+        )
+
+        def build_opts(
+            use_download_ranges: bool,
+            override_cookie_opts: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
             opts: dict[str, Any] = {
                 "format": format_selector,
                 "outtmpl": outtmpl,
@@ -597,8 +640,8 @@ class QueueManager:
             }
             if ffmpeg_path:
                 opts["ffmpeg_location"] = ffmpeg_path
-            if job.cookies_browser in ("chrome", "edge"):
-                opts["cookiesfrombrowser"] = (job.cookies_browser,)
+            effective_cookies = cookie_opts if override_cookie_opts is None else override_cookie_opts
+            opts.update(effective_cookies)
 
             if is_subs_only:
                 opts["skip_download"] = True
@@ -645,8 +688,46 @@ class QueueManager:
                 info = ydl.extract_info(job.url, download=True)
         except DownloadCancelledError:
             raise
-        except Exception:
-            if used_ranges:
+        except Exception as exc:
+            raw_err = str(exc)
+            ig_status = get_ig_session_status()
+            if (
+                job.platform == "Instagram"
+                and ig_status["connected"]
+                and cookie_source != "ig_session"
+                and (is_cookie_extraction_error(raw_err) or is_instagram_auth_error(raw_err))
+            ):
+                stream_state["completed_streams"] = 0
+                stream_state["expect_multi_stream"] = False
+                stream_state["last_downloading_stream"] = -1
+                with self._lock:
+                    job.phase = "fetching"
+                    job.phase_step = 1
+                    job.status = "downloading"
+                    job.status_detail = "Retrying with Instagram session..."
+                    job.progress = max(job.progress, 5.0)
+                self._emit(job, force=True)
+                with yt_dlp.YoutubeDL(
+                    build_opts(
+                        use_download_ranges=used_ranges,
+                        override_cookie_opts={"cookiefile": ig_status["cookies_file"]},
+                    )
+                ) as ydl:
+                    info = ydl.extract_info(job.url, download=True)
+            elif is_cookie_extraction_error(raw_err) and cookie_opts.get("cookiesfrombrowser"):
+                stream_state["completed_streams"] = 0
+                stream_state["expect_multi_stream"] = False
+                stream_state["last_downloading_stream"] = -1
+                with self._lock:
+                    job.phase = "fetching"
+                    job.phase_step = 1
+                    job.status = "downloading"
+                    job.status_detail = "Browser cookies locked, retrying direct download..."
+                    job.progress = max(job.progress, 5.0)
+                self._emit(job, force=True)
+                with yt_dlp.YoutubeDL(build_opts(use_download_ranges=used_ranges, override_cookie_opts={})) as ydl:
+                    info = ydl.extract_info(job.url, download=True)
+            elif used_ranges:
                 # Fallback: retry full download then trim locally with FFmpeg
                 stream_state["completed_streams"] = 0
                 stream_state["expect_multi_stream"] = False

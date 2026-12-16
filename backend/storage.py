@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 from pathlib import Path
 from typing import Any
+
+from backend.ig_session import SUPPORTED_COOKIE_BROWSERS, get_app_data_dir
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _default_data_file() -> Path:
     """Persist settings/history in %LOCALAPPDATA% when packaged as an .exe."""
-    if getattr(sys, "frozen", False):
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        root = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
-        return root / "AIPY-Media-Grabber" / "state.json"
-    return BASE_DIR / "data" / "state.json"
+    return get_app_data_dir() / "state.json"
 
 
 DEFAULT_DATA_FILE = _default_data_file()
@@ -46,6 +43,7 @@ def default_output_dir() -> str:
 DEFAULT_SETTINGS: dict[str, Any] = {
     "output_dir": default_output_dir(),
     "cookies_browser": "none",
+    "cookies_file": "",
     "max_concurrent": 2,
     "studio_root": DEFAULT_STUDIO_ROOT,
     "default_format": "video_1080",
@@ -80,6 +78,10 @@ class StorageManager:
             settings.update(loaded.get("settings") or {})
             if settings.get("default_format") not in ALLOWED_DEFAULT_FORMATS:
                 settings["default_format"] = DEFAULT_SETTINGS["default_format"]
+            if settings.get("cookies_browser") not in SUPPORTED_COOKIE_BROWSERS:
+                settings["cookies_browser"] = DEFAULT_SETTINGS["cookies_browser"]
+            if not isinstance(settings.get("cookies_file"), str):
+                settings["cookies_file"] = ""
             if not isinstance(settings.get("clipboard_autodetect"), bool):
                 settings["clipboard_autodetect"] = DEFAULT_SETTINGS["clipboard_autodetect"]
             history = list(loaded.get("history") or [])
@@ -102,8 +104,10 @@ class StorageManager:
             settings = self._state["settings"]
             if "output_dir" in patch and patch["output_dir"]:
                 settings["output_dir"] = str(Path(patch["output_dir"]))
-            if "cookies_browser" in patch and patch["cookies_browser"] in ("none", "chrome", "edge"):
+            if "cookies_browser" in patch and patch["cookies_browser"] in SUPPORTED_COOKIE_BROWSERS:
                 settings["cookies_browser"] = patch["cookies_browser"]
+            if "cookies_file" in patch and isinstance(patch["cookies_file"], str):
+                settings["cookies_file"] = patch["cookies_file"].strip()
             if "max_concurrent" in patch:
                 try:
                     val = int(patch["max_concurrent"])
