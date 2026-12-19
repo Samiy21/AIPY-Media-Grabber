@@ -139,7 +139,23 @@ _DOM_EXTRACT_JS = r"""
     }
   }
 
-  const rawTitle = (h1 && h1.innerText ? h1.innerText : document.title || '').trim();
+  const badHeadingRe = /^(notifications?|chats?|menu|search|home|watch|reels?|facebook|video|messages?|messenger)$/i;
+  const pickPageName = () => {
+    const candidates = [
+      ...Array.from(document.querySelectorAll('[role="main"] h1')),
+      ...Array.from(document.querySelectorAll('h1')),
+    ];
+    for (const el of candidates) {
+      const txt = (el && el.innerText ? el.innerText : '').trim();
+      if (txt && !badHeadingRe.test(txt)) return txt;
+    }
+    const docTitle = String(document.title || '')
+      .replace(/^\(\d+\)\s*/, '')
+      .replace(/\s*\|\s*Facebook\s*$/i, '')
+      .trim();
+    return badHeadingRe.test(docTitle) ? '' : docTitle;
+  };
+  const rawTitle = pickPageName();
   const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 1200);
   const hrefNow = String(window.location.href || '');
   const loginGate =
