@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from backend.utils import detect_platform
+from backend.utils import EDGE_WEBVIEW_UA, detect_platform
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -32,6 +32,13 @@ INSTAGRAM_COOKIE_DOMAINS = (
     "instagram.com",
     "cdninstagram.com",
     "ig.me",
+)
+
+FACEBOOK_COOKIE_DOMAINS = (
+    "facebook.com",
+    "fb.com",
+    "fbcdn.net",
+    "messenger.com",
 )
 
 
@@ -144,9 +151,17 @@ def _normalize_cookie_records(raw_cookies: Iterable[Any]) -> list[dict[str, Any]
     return records
 
 
-def _is_instagram_domain(domain: str) -> bool:
+def _is_domain_match(domain: str, allowed_domains: tuple[str, ...]) -> bool:
     clean = (domain or "").strip().lower().lstrip(".")
-    return any(clean == d or clean.endswith(f".{d}") for d in INSTAGRAM_COOKIE_DOMAINS)
+    return any(clean == d or clean.endswith(f".{d}") for d in allowed_domains)
+
+
+def _is_instagram_domain(domain: str) -> bool:
+    return _is_domain_match(domain, INSTAGRAM_COOKIE_DOMAINS)
+
+
+def _is_facebook_domain(domain: str) -> bool:
+    return _is_domain_match(domain, FACEBOOK_COOKIE_DOMAINS)
 
 
 def write_netscape_cookies(
@@ -265,9 +280,155 @@ def parse_netscape_cookies_metadata(cookies_path: str | Path) -> dict[str, Any]:
     }
 
 
-def get_ig_session_status(cookies_path: str | Path | None = None) -> dict[str, Any]:
-    """Return current status of the in-app Instagram session."""
-    return parse_netscape_cookies_metadata(cookies_path or get_ig_cookies_file())
+def import_ig_cookies_file(
+    source_path: str | Path,
+    cookies_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Import Instagram cookies from an exported Netscape cookies.txt (or JSON cookie list) into the active IG session file."""
+    src = Path(source_path)
+    dst = Path(cookies_path) if cookies_path else get_ig_cookies_file()
+    if not src.is_file():
+        return get_ig_session_status(dst)
+
+    rows = read_netscape_cookies_for_domains(src, INSTAGRAM_COOKIE_DOMAINS)
+    if not rows:
+        try:
+            import json
+
+            raw = src.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.startswith("[") or raw.startswith("{"):
+                parsed = json.loads(raw)
+                items = parsed if isinstance(parsed, list) else parsed.get("cookies", [])
+                if isinstance(items, list):
+                    rows = items
+        except Exception:
+            rows = []
+
+    if not rows:
+        return get_ig_session_status(dst)
+    return write_netscape_cookies(rows, target_path=dst)
+
+
+def get_ig_session_status(
+    cookies_path: str | Path | None = None,
+    fallback_cookies_file: str | Path | None = None,
+) -> dict[str, Any]:
+    """Return current status of the in-app Instagram session (or imported IG cookies.txt)."""
+    primary = parse_netscape_cookies_metadata(cookies_path or get_ig_cookies_file())
+    if primary.get("connected"):
+        return primary
+    if fallback_cookies_file:
+        fb_meta = parse_netscape_cookies_metadata(fallback_cookies_file)
+        if fb_meta.get("connected"):
+            return fb_meta
+    return primary
+
+
+def parse_facebook_cookies_metadata(cookies_path: str | Path) -> dict[str, Any]:
+    """Inspect a Netscape cookies.txt file for active Facebook session cookies (c_user / xs)."""
+    raw = str(cookies_path or "").strip()
+    if not raw:
+        return {
+            "connected": False,
+            "user_id": "",
+            "cookie_count": 0,
+            "cookies_file": "",
+            "updated_at": "",
+        }
+    path = Path(raw)
+    if not path.is_file():
+        return {
+            "connected": False,
+            "user_id": "",
+            "cookie_count": 0,
+            "cookies_file": str(path),
+            "updated_at": "",
+        }
+
+    now = int(time.time())
+    count = 0
+    has_c_user = False
+    has_xs = False
+    user_id = ""
+    try:
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 7:
+                continue
+            domain, _, _, _, exp_str, name, value = parts[:7]
+            if not _is_facebook_domain(domain):
+                continue
+            count += 1
+            try:
+                exp = int(exp_str)
+            except ValueError:
+                exp = 0
+            not_expired = exp == 0 or exp > now
+            if name == "c_user" and value and not_expired:
+                has_c_user = True
+                user_id = value
+            elif name == "xs" and value and not_expired:
+                has_xs = True
+        mtime = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        mtime = ""
+
+    return {
+        "connected": has_c_user and has_xs,
+        "user_id": user_id,
+        "cookie_count": count,
+        "cookies_file": str(path),
+        "updated_at": mtime,
+    }
+
+
+def read_netscape_cookies_for_domains(
+    cookies_path: str | Path,
+    allowed_domains: tuple[str, ...] = FACEBOOK_COOKIE_DOMAINS,
+) -> list[dict[str, Any]]:
+    """Read Netscape cookie rows matching target domains for WebView2 CookieManager injection."""
+    raw = str(cookies_path or "").strip()
+    if not raw:
+        return []
+    path = Path(raw)
+    if not path.is_file():
+        return []
+
+    now = int(time.time())
+    rows: list[dict[str, Any]] = []
+    try:
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 7:
+                continue
+            domain, _, cookie_path, secure_str, exp_str, name, value = parts[:7]
+            if not _is_domain_match(domain, allowed_domains) or not name:
+                continue
+            try:
+                exp = int(exp_str)
+            except ValueError:
+                exp = 0
+            if exp > 0 and exp <= now:
+                continue
+            rows.append(
+                {
+                    "domain": domain.strip(),
+                    "path": cookie_path.strip() or "/",
+                    "secure": secure_str.strip().upper() == "TRUE",
+                    "expires": exp,
+                    "name": name.strip(),
+                    "value": value,
+                }
+            )
+    except Exception:
+        return []
+    return rows
 
 
 def clear_ig_session(cookies_path: str | Path | None = None) -> dict[str, Any]:
@@ -318,41 +479,72 @@ def is_instagram_auth_error(msg: str) -> bool:
     )
 
 
+def is_account_rate_limit_or_checkpoint(msg: str) -> bool:
+    """Return True when Meta/IG signals rate-limiting (429), automated behavior warning, or checkpoint."""
+    lower = (msg or "").lower()
+    return any(
+        kw in lower
+        for kw in (
+            "http error 429",
+            "429 too many requests",
+            "too many requests",
+            "rate-limit reached",
+            "rate limit",
+            "checkpoint_required",
+            "challenge_required",
+            "feedback_required",
+            "automated behavior",
+            "please wait a few minutes",
+            "temporarily blocked",
+            "try again later",
+        )
+    )
+
+
 def resolve_cookie_options(
     url: str,
     cookies_browser: str = "none",
     cookies_file: str = "",
     ig_cookies_path: str | Path | None = None,
+    fb_cookies_file: str = "",
 ) -> tuple[dict[str, Any], str]:
     """
     Resolve yt-dlp cookie options and return (ydl_cookie_opts, source_tag).
 
-    For Instagram URLs with cookies_browser == 'none', automatically uses the
-    saved in-app Instagram session if available.
+    Auto-applies saved Instagram session for Instagram links and saved Facebook
+    cookies.txt for Facebook links when available, unifying User-Agent with Edge WebView2.
     """
     browser = (cookies_browser or "none").strip().lower()
     platform = detect_platform(url)
     ig_status = get_ig_session_status(ig_cookies_path)
     ig_file = ig_status["cookies_file"] if ig_status["connected"] else ""
+    fb_file = (fb_cookies_file or "").strip()
+    has_fb_file = bool(fb_file and os.path.isfile(fb_file))
+    ua_headers = {"User-Agent": EDGE_WEBVIEW_UA}
 
     if browser == "cookies_file":
         cf = (cookies_file or "").strip()
         if cf and os.path.isfile(cf):
-            return {"cookiefile": cf}, f"file:{Path(cf).name}"
+            return {"cookiefile": cf, "http_headers": dict(ua_headers)}, f"file:{Path(cf).name}"
+        if platform == "Facebook" and has_fb_file:
+            return {"cookiefile": fb_file, "http_headers": dict(ua_headers)}, f"fb:{Path(fb_file).name}"
         if platform == "Instagram" and ig_file:
-            return {"cookiefile": ig_file}, "ig_session"
+            return {"cookiefile": ig_file, "http_headers": dict(ua_headers)}, "ig_session"
         return {}, "none"
 
     if browser == "ig_session":
         if ig_file:
-            return {"cookiefile": ig_file}, "ig_session"
+            return {"cookiefile": ig_file, "http_headers": dict(ua_headers)}, "ig_session"
         return {}, "none"
+
+    if platform == "Facebook" and has_fb_file and browser == "none":
+        return {"cookiefile": fb_file, "http_headers": dict(ua_headers)}, f"fb:{Path(fb_file).name}"
 
     if browser in ("chrome", "edge", "firefox", "brave", "opera", "vivaldi"):
         return {"cookiesfrombrowser": (browser,)}, browser
 
     # Default 'none': auto-apply connected Instagram session for Instagram links
     if platform == "Instagram" and ig_file:
-        return {"cookiefile": ig_file}, "ig_session"
+        return {"cookiefile": ig_file, "http_headers": dict(ua_headers)}, "ig_session"
 
     return {}, "none"

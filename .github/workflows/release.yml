@@ -1,4 +1,4 @@
-name: Build & Release Windows EXE
+name: Build & Release Windows Installer
 
 on:
   push:
@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create or update (e.g. v1.0.0)"
+        description: "Release tag to create or update (e.g. v1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "v1.1.0"
         type: string
 
 permissions:
   contents: write
 
 jobs:
-  build-windows-exe:
+  build-windows-installer:
     runs-on: windows-latest
 
     steps:
@@ -55,14 +55,14 @@ jobs:
             throw "Failed to extract ffmpeg.exe or ffprobe.exe"
           }
 
-      - name: Build standalone AIPY-Media-Grabber.exe
+      - name: Build AIPY-Media-Grabber (--onedir for fast startup & installer)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           pyinstaller `
             --noconfirm `
             --clean `
-            --onefile `
+            --onedir `
             --windowed `
             --name "AIPY-Media-Grabber" `
             --icon "assets/app.ico" `
@@ -79,12 +79,31 @@ jobs:
             --hidden-import yt_dlp `
             --hidden-import curl_cffi `
             app.py
-          if (-not (Test-Path "dist\AIPY-Media-Grabber.exe")) {
-            throw "Expected dist\AIPY-Media-Grabber.exe was not generated"
+          if (-not (Test-Path "dist\AIPY-Media-Grabber\AIPY-Media-Grabber.exe")) {
+            throw "Expected dist\AIPY-Media-Grabber\AIPY-Media-Grabber.exe was not generated"
           }
-          Get-Item "dist\AIPY-Media-Grabber.exe" | Select-Object Name, Length
 
-      - name: Upload AIPY-Media-Grabber.exe to GitHub Release
+      - name: Compile Inno Setup installer (AIPY-Media-Grabber-Setup.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v", "V")
+          if (-not $ver) { $ver = "1.1.0" }
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$ver" "installer.iss"
+          if (-not (Test-Path "Output\AIPY-Media-Grabber-Setup.exe")) {
+            throw "Expected Output\AIPY-Media-Grabber-Setup.exe was not generated"
+          }
+          $hash = (Get-FileHash "Output\AIPY-Media-Grabber-Setup.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  AIPY-Media-Grabber-Setup.exe" | Out-File -FilePath "Output\AIPY-Media-Grabber-Setup.exe.sha256" -Encoding ascii
+          Get-Item "Output\AIPY-Media-Grabber-Setup.exe*" | Select-Object Name, Length
+
+      - name: Upload Installer & SHA-256 to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,8 +118,9 @@ jobs:
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = $prevPref
 
+          $assets = @("Output\AIPY-Media-Grabber-Setup.exe", "Output\AIPY-Media-Grabber-Setup.exe.sha256")
           if ($exists) {
-            gh release upload $tag "dist\AIPY-Media-Grabber.exe" --clobber
+            gh release upload $tag @assets --clobber
           } else {
-            gh release create $tag "dist\AIPY-Media-Grabber.exe" --title "AIPY Media Grabber $tag" --generate-notes
+            gh release create $tag @assets --title "AIPY Media Grabber $tag" --generate-notes
           }

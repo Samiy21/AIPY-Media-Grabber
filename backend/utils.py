@@ -6,17 +6,60 @@ import base64
 import ctypes
 from ctypes import wintypes
 import html
+import ipaddress
 import os
 import re
+import socket
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-_BROWSER_UA = (
+EDGE_WEBVIEW_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 )
+_BROWSER_UA = EDGE_WEBVIEW_UA
+
+_GENERIC_MEDIA_TITLE_RE = re.compile(
+    r"^(?:video|reel|clip|post|photo|facebook|instagram|tiktok|"
+    r"(?:video|reel|post|photo)\s+by\s+.+|"
+    r"ig\s+reel\s+\S+|reel\s*#?\s*\d+)$",
+    re.IGNORECASE,
+)
+
+
+def resolve_smart_media_title(info: dict | None, fallback: str = "Untitled Media") -> str:
+    """Extract a meaningful human title, replacing generic 'Video' / 'Video by user' with caption text."""
+    if not isinstance(info, dict):
+        return (fallback or "Untitled Media").strip()
+    raw_title = str(info.get("title") or info.get("fulltitle") or "").strip()
+    desc = str(info.get("description") or "").strip()
+
+    # Handle '<Name> on Instagram: "actual caption"' pattern
+    ig_quote = re.match(r'^.+?\s+on\s+Instagram:\s*["\u201c](.+?)["\u201d]?$', raw_title, re.IGNORECASE | re.DOTALL)
+    if ig_quote:
+        first_q = next((ln.strip() for ln in ig_quote.group(1).splitlines() if ln.strip()), "")
+        if len(first_q) > 2:
+            return first_q[:110]
+
+    is_generic = (not raw_title) or bool(_GENERIC_MEDIA_TITLE_RE.match(raw_title))
+    if is_generic and desc:
+        lines = [ln.strip() for ln in desc.splitlines() if ln.strip()]
+        # Prefer first line that isn't purely hashtags, falling back to first non-empty line
+        non_hash = next((ln for ln in lines if not all(tok.startswith("#") for tok in ln.split())), "")
+        chosen = non_hash or (lines[0] if lines else "")
+        if chosen:
+            return chosen[:110]
+
+    if raw_title and not is_generic:
+        return raw_title[:120]
+
+    fb_clean = (fallback or "").strip()
+    if fb_clean and not _GENERIC_MEDIA_TITLE_RE.match(fb_clean):
+        return fb_clean[:120]
+    return raw_title or fb_clean or "Untitled Media"
 
 
 def detect_platform(url: str) -> str:
@@ -164,12 +207,55 @@ def safe_filename(name: str, max_len: int = 120) -> str:
     return (cleaned[:max_len].strip() or "media")
 
 
+def is_safe_public_http_url(url: str, *, require_https: bool = False) -> bool:
+    """Reject non-HTTP(S) schemes and loopback/private/link-local hosts to prevent SSRF."""
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except Exception:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    if require_https:
+        if scheme != "https":
+            return False
+    elif scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+        if not infos:
+            return False
+        for info in infos:
+            addr = info[4][0]
+            ip = ipaddress.ip_address(addr)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_safe_public_http_url(newurl):
+            raise urllib.error.HTTPError(newurl, 403, "Blocked unsafe redirect target", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_thumbnail_data_url(url: str | None, timeout: int = 8) -> str:
-    """Proxy thumbnail image to base64 data URL so WebView2 never hits CORS/hotlink blocks."""
+    """Proxy thumbnail image to base64 data URL with SSRF protection so WebView2 never hits CORS/hotlink blocks."""
     if not url or not isinstance(url, str):
         return ""
     if url.startswith("data:image/"):
         return url
+    if not is_safe_public_http_url(url):
+        return ""
 
     referer = ""
     lower = url.lower()
@@ -183,8 +269,9 @@ def fetch_thumbnail_data_url(url: str | None, timeout: int = 8) -> str:
         headers["Referer"] = referer
 
     try:
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
             if not ctype.startswith("image/"):
                 ctype = "image/jpeg"

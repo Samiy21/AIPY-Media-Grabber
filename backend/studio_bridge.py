@@ -75,15 +75,24 @@ def send_file_to_project(
     source_path: str | Path,
     project_path: str | Path,
     target_subdir: str | None = None,
+    studio_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Copy a downloaded file into an AIPY Video Studio project's assets directory."""
-    src = Path(source_path)
+    src = Path(source_path).resolve()
     if not src.is_file():
         return {"ok": False, "error": f"Source file not found: {src}"}
 
-    proj = Path(project_path)
+    proj = Path(project_path).resolve()
     if not proj.is_dir():
         return {"ok": False, "error": f"Target project folder not found: {proj}"}
+
+    if studio_root:
+        root_resolved = Path(studio_root).resolve()
+        try:
+            if not proj.is_relative_to(root_resolved):
+                return {"ok": False, "error": "Target project must be inside the configured Studio root."}
+        except Exception:
+            return {"ok": False, "error": "Invalid target project path."}
 
     allowed_subdirs = {
         "auto": infer_asset_subdir(src),

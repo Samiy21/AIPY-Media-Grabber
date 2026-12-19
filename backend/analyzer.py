@@ -23,6 +23,7 @@ from backend.utils import (
     format_bytes,
     format_duration,
     is_valid_url,
+    resolve_smart_media_title,
 )
 
 _YTDLP_IMPORT_LOCK = threading.Lock()
@@ -494,6 +495,7 @@ def analyze_url(
     url: str,
     cookies_browser: str = "none",
     cookies_file: str = "",
+    fb_cookies_file: str = "",
 ) -> dict[str, Any]:
     """Inspect a single media URL or playlist using yt-dlp without downloading."""
     clean_url = (url or "").strip()
@@ -506,6 +508,7 @@ def analyze_url(
         clean_url,
         cookies_browser=cookies,
         cookies_file=cookies_file,
+        fb_cookies_file=fb_cookies_file,
     )
     cache_key = (clean_url, cookies, source_tag)
     now = time.monotonic()
@@ -700,6 +703,20 @@ def analyze_url(
     qualities = extract_quality_options(info)
     subtitles = extract_subtitle_languages(info)
 
+    vid_width = info.get("width")
+    vid_height = info.get("height")
+    if not (vid_width and vid_height):
+        for q in qualities:
+            if q.get("kind") == "video" and q.get("width") and q.get("height"):
+                vid_width = q["width"]
+                vid_height = q["height"]
+                break
+    aspect_ratio = (
+        round(float(vid_width) / float(vid_height), 4)
+        if vid_width and vid_height and float(vid_height) > 0
+        else None
+    )
+
     resolved_thumb = thumb_url or ""
     thumb_needs_proxy = False
     if thumb_future is not None:
@@ -714,10 +731,13 @@ def analyze_url(
         "platform": platform,
         "id": info.get("id") or "",
         "url": info.get("webpage_url") or clean_url,
-        "title": info.get("title") or "Untitled Media",
+        "title": resolve_smart_media_title(info, fallback="Untitled Media"),
         "channel": info.get("uploader") or info.get("channel") or info.get("creator") or platform,
         "duration": info.get("duration"),
         "duration_text": format_duration(info.get("duration")),
+        "width": vid_width,
+        "height": vid_height,
+        "aspect_ratio": aspect_ratio,
         "thumbnail": resolved_thumb,
         "thumbnail_raw": thumb_url or "",
         "thumbnail_needs_proxy": thumb_needs_proxy,

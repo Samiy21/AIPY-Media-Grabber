@@ -4,86 +4,193 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AIPY Media Grabber</title>
+  <script src="theme-init.js"></script>
+  <script>
+    (function () {
+      var ALLOWED = { light: true, dark: true, system: true };
+      var mode = "";
+      var injected = typeof window.__AIPY_THEME_MODE__ === "string" ? window.__AIPY_THEME_MODE__.toLowerCase() : "";
+      if (ALLOWED[injected]) mode = injected;
+      if (!mode) {
+        try {
+          var params = new URLSearchParams(window.location.search || "");
+          var q = (params.get("theme") || "").toLowerCase();
+          if (ALLOWED[q]) mode = q;
+        } catch (_) {}
+      }
+      if (!mode) {
+        try {
+          var saved = (window.localStorage && window.localStorage.getItem("aipy_theme")) || "";
+          if (ALLOWED[saved]) mode = saved;
+        } catch (_) {}
+      }
+      if (!mode) mode = "system";
+      try {
+        if (window.localStorage) window.localStorage.setItem("aipy_theme", mode);
+      } catch (_) {}
+      var isDark =
+        mode === "dark" ||
+        (mode === "system" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var effective = isDark ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", effective);
+      document.documentElement.dataset.themeMode = mode;
+      document.documentElement.style.colorScheme = effective;
+
+      var ALLOWED_GRAD = { animated: true, static: true, off: true };
+      var gMode = "";
+      var injGrad =
+        typeof window.__AIPY_GRADIENT_MODE__ === "string"
+          ? window.__AIPY_GRADIENT_MODE__.toLowerCase()
+          : "";
+      if (ALLOWED_GRAD[injGrad]) gMode = injGrad;
+      if (!gMode) {
+        try {
+          var savedGrad =
+            (window.localStorage && window.localStorage.getItem("aipy_gradient_mode")) || "";
+          if (ALLOWED_GRAD[savedGrad]) gMode = savedGrad;
+        } catch (_) {}
+      }
+      if (!gMode) gMode = "animated";
+      try {
+        if (window.localStorage) window.localStorage.setItem("aipy_gradient_mode", gMode);
+      } catch (_) {}
+      document.documentElement.setAttribute("data-gradient", gMode);
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div class="mesh-bg" aria-hidden="true">
+    <div class="mesh-blob mesh-blob-1"></div>
+    <div class="mesh-blob mesh-blob-2"></div>
+    <div class="mesh-blob mesh-blob-3"></div>
+  </div>
   <div class="app-shell">
-    <!-- Top Header / Custom Frameless Titlebar -->
-    <header class="topbar" id="app-titlebar">
-      <div class="topbar-left">
-        <div class="brand pywebview-drag-region" title="Drag to move, double-click to maximize">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Persistent Vertical Icon Rail Sidebar (88px) -->
+    <aside class="sidebar" aria-label="Application navigation">
+      <div class="brand pywebview-drag-region" title="AIPY Grabber — Drag to move, double-click to maximize">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Primary views">
+        <button class="nav-tab is-active" data-tab="grab" role="tab" aria-selected="true" title="Downloader">
+          <span class="rail-icon-pill">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
           </span>
-          <span class="brand-name">AIPY Media Grabber</span>
-        </div>
-
-        <nav class="nav-tabs" role="tablist" aria-label="Primary views">
-          <button class="nav-tab is-active" data-tab="grab" role="tab" aria-selected="true">Downloader</button>
-          <button class="nav-tab" data-tab="history" role="tab" aria-selected="false">
-            History <span class="tab-count tabular" id="history-count">0</span>
-          </button>
-          <button class="nav-tab" data-tab="settings" role="tab" aria-selected="false">Settings</button>
-        </nav>
-      </div>
-
-      <div class="titlebar-drag-spacer pywebview-drag-region" id="titlebar-drag-region" aria-hidden="true"></div>
-
-      <div class="topbar-right">
-        <button class="btn btn-secondary btn-sm btn-icon-only" id="btn-open-save-dir" type="button" title="Open save folder" aria-label="Open save folder">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-          </svg>
+          <span class="rail-label">Downloader</span>
         </button>
 
-        <button class="btn btn-secondary btn-sm btn-icon-only" id="btn-shortcuts-open" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="6" width="20" height="12" rx="2" />
-            <line x1="6" y1="10" x2="6.01" y2="10" />
-            <line x1="10" y1="10" x2="10.01" y2="10" />
-            <line x1="14" y1="10" x2="14.01" y2="10" />
-            <line x1="18" y1="10" x2="18.01" y2="10" />
-            <line x1="8" y1="14" x2="16" y2="14" />
-          </svg>
+        <button class="nav-tab" data-tab="history" role="tab" aria-selected="false" title="History">
+          <span class="rail-icon-pill">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+            <span class="tab-count tabular" id="history-count">0</span>
+          </span>
+          <span class="rail-label">History</span>
         </button>
 
-        <span class="topbar-divider" aria-hidden="true"></span>
-
-        <div class="window-controls" role="group" aria-label="Window controls">
-          <button class="win-btn" id="btn-win-minimize" type="button" title="Minimize" aria-label="Minimize window">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="5" y1="12" x2="19" y2="12" />
+        <button class="nav-tab" data-tab="scanner" role="tab" aria-selected="false" title="Reels Hub — Facebook &amp; Instagram Reels">
+          <span class="rail-icon-pill">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="18" rx="3" />
+              <line x1="8" y1="3" x2="8" y2="21" />
+              <line x1="16" y1="3" x2="16" y2="21" />
+              <polygon points="10.5 9.5 14.5 12 10.5 14.5 10.5 9.5" fill="currentColor" stroke="none" />
             </svg>
-          </button>
+            <span class="tab-count tabular is-hidden" id="fb-scan-nav-count">0</span>
+          </span>
+          <span class="rail-label">Reels Hub</span>
+        </button>
+      </nav>
 
-          <button class="win-btn" id="btn-win-maximize" type="button" title="Maximize" aria-label="Maximize or restore window">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="5" y="5" width="14" height="14" rx="1.5" />
+      <div class="sidebar-footer">
+        <button class="nav-tab" data-tab="settings" role="tab" aria-selected="false" title="Settings">
+          <span class="rail-icon-pill">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14" />
+              <line x1="4" y1="10" x2="4" y2="3" />
+              <line x1="12" y1="21" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12" y2="3" />
+              <line x1="20" y1="21" x2="20" y2="16" />
+              <line x1="20" y1="12" x2="20" y2="3" />
+              <line x1="1" y1="14" x2="7" y2="14" />
+              <line x1="9" y1="8" x2="15" y2="8" />
+              <line x1="17" y1="16" x2="23" y2="16" />
             </svg>
-          </button>
+          </span>
+          <span class="rail-label">Settings</span>
+        </button>
+      </div>
+    </aside>
 
-          <button class="win-btn win-btn-close" id="btn-win-close" type="button" title="Close" aria-label="Close window">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="6" y1="6" x2="18" y2="18" />
-              <line x1="18" y1="6" x2="6" y2="18" />
-            </svg>
-          </button>
+    <!-- Main Workspace Column -->
+    <div class="workspace-col">
+      <!-- Slim Frameless Window Header -->
+      <header class="topbar" id="app-titlebar">
+        <div class="topbar-left pywebview-drag-region">
+          <span class="workspace-page-title" id="workspace-page-title">Downloader</span>
+        </div>
+
+        <div class="titlebar-drag-spacer pywebview-drag-region" id="titlebar-drag-region" aria-hidden="true"></div>
+
+        <div class="topbar-right">
+          <div class="window-controls" role="group" aria-label="Window controls">
+            <button class="win-btn" id="btn-win-minimize" type="button" title="Minimize" aria-label="Minimize window">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
+
+            <button class="win-btn" id="btn-win-maximize" type="button" title="Maximize" aria-label="Maximize or restore window">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="5" width="14" height="14" rx="1.5" />
+              </svg>
+            </button>
+
+            <button class="win-btn win-btn-close" id="btn-win-close" type="button" title="Close" aria-label="Close window">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="6" y1="6" x2="18" y2="18" />
+                <line x1="18" y1="6" x2="6" y2="18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Slim In-App Update Notification Banner -->
+      <div class="app-update-banner surface is-hidden" id="app-update-banner" role="status" aria-live="polite">
+        <div class="update-banner-left">
+          <span class="update-banner-dot" aria-hidden="true"></span>
+          <span class="update-banner-text" id="update-banner-text">A new version is available.</span>
+        </div>
+        <div class="update-banner-actions">
+          <button class="btn btn-primary btn-sm" id="btn-banner-update-now" type="button">Update Now</button>
+          <button class="btn btn-ghost btn-sm" id="btn-banner-update-later" type="button">Later</button>
         </div>
       </div>
-    </header>
 
-    <!-- Main Content -->
-    <main class="main-area">
+      <!-- Main Content -->
+      <main class="main-area">
       <!-- TAB 1: Grab & Queue -->
       <section class="tab-panel is-active" id="panel-grab">
         <!-- Link Input Bar (Drag-and-drop enabled) -->
         <div class="surface analyzer-bar" id="analyzer-dropzone">
           <div class="url-input-wrap">
-            <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="input-icon input-icon-accent" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
             </svg>
@@ -91,7 +198,7 @@
               type="url"
               id="url-input"
               class="url-input"
-              placeholder="Paste or drop YouTube, Instagram, TikTok, or Facebook link"
+              placeholder="Paste YouTube, Instagram, TikTok, or Facebook link..."
               autocomplete="off"
               spellcheck="false"
             />
@@ -105,7 +212,7 @@
           </div>
 
           <div class="analyzer-controls">
-            <button class="btn btn-primary" id="btn-analyze" type="button">
+            <button class="btn btn-primary is-hidden" id="btn-analyze" type="button">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8" />
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -124,6 +231,21 @@
               </svg>
               <span>Bulk</span>
             </button>
+
+            <label
+              class="auto-tick-pill is-checked"
+              id="auto-paste-pill"
+              for="chk-auto-download-paste"
+              title="Auto preview thumbnail &amp; start download when pasting a link"
+            >
+              <input type="checkbox" id="chk-auto-download-paste" class="auto-tick-input" checked />
+              <span class="auto-tick-box" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </span>
+              <span class="auto-tick-label">Auto</span>
+            </label>
           </div>
         </div>
 
@@ -143,13 +265,12 @@
           <div class="cookies-quick-controls">
             <button class="btn btn-primary btn-sm is-hidden" id="btn-connect-instagram-error" type="button">Connect Instagram</button>
             <select id="quick-cookies-select" class="select-control select-sm">
-              <option value="none">Auto (IG Session)</option>
+              <option value="none">Auto (IG / FB Sessions)</option>
               <option value="ig_session">Instagram Session</option>
               <option value="firefox">Firefox</option>
               <option value="chrome">Chrome</option>
               <option value="edge">Edge</option>
               <option value="brave">Brave</option>
-              <option value="cookies_file">cookies.txt file</option>
             </select>
             <button class="btn btn-secondary btn-sm is-hidden" id="btn-browse-cookies-quick" type="button">Browse .txt</button>
             <button class="btn btn-secondary btn-sm" id="btn-retry-with-cookies" type="button">Retry</button>
@@ -240,15 +361,6 @@
                 <span>Download</span>
               </button>
 
-              <button class="btn btn-secondary" id="btn-add-queue" type="button" title="Add to queue and stay in preview">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="4" width="18" height="4" rx="1" />
-                  <rect x="3" y="10" width="18" height="4" rx="1" />
-                  <line x1="3" y1="18" x2="13" y2="18" />
-                </svg>
-                <span>+ Queue</span>
-              </button>
-
               <button class="btn btn-secondary" id="btn-subs-only" type="button">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -333,19 +445,32 @@
 
       <!-- TAB 2: History -->
       <section class="tab-panel" id="panel-history">
-        <div class="section-header">
-          <div class="section-title-group">
-            <h3 class="section-title">Completed downloads</h3>
-            <span class="count-badge tabular" id="history-panel-count">0</span>
+        <div class="history-top-bar">
+          <div class="history-search-wrap">
+            <svg class="input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input type="search" id="history-search" class="history-search-input" placeholder="Search downloads..." />
           </div>
-          <div class="history-toolbar">
-            <input type="search" id="history-search" class="input-control" placeholder="Filter by title or platform" />
-            <button class="btn btn-secondary btn-sm" id="btn-history-open-folder" type="button">Open folder</button>
-            <button class="btn btn-ghost btn-sm" id="btn-clear-history" type="button">Clear history</button>
+
+          <div class="history-controls-right">
+            <div class="filter-pills" id="history-platform-filters" role="tablist" aria-label="Filter history by platform"></div>
+            <div class="row-menu-wrap" id="history-top-menu-wrap">
+              <button class="btn btn-secondary btn-sm btn-icon-only" id="btn-history-menu" type="button" title="History options" aria-label="History options">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.6" />
+                  <circle cx="12" cy="12" r="1.6" />
+                  <circle cx="19" cy="12" r="1.6" />
+                </svg>
+              </button>
+              <div class="row-menu is-hidden" id="history-top-menu">
+                <button class="row-menu-item" id="btn-history-open-folder" type="button">Open folder</button>
+                <button class="row-menu-item is-danger" id="btn-clear-history" type="button">Clear history</button>
+              </div>
+            </div>
           </div>
         </div>
-
-        <div class="filter-pills" id="history-platform-filters" role="tablist" aria-label="Filter history by platform"></div>
 
         <div class="empty-state surface" id="history-empty">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -359,128 +484,833 @@
         <div class="history-list" id="history-list"></div>
       </section>
 
-      <!-- TAB 3: Environment & Settings -->
+      <!-- TAB: Reels Hub (Facebook & Instagram Reels Scanner + Transcript Studio) -->
+      <section class="tab-panel" id="panel-scanner">
+        <div class="reels-grid-view" id="reels-grid-view">
+          <div class="reels-hub-header surface">
+          <div class="reels-platform-segmented" id="reels-platform-segmented" role="tablist" aria-label="Platform">
+            <button class="reels-plat-btn active" type="button" data-platform="facebook" role="tab" aria-selected="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
+              </svg>
+              <span>Facebook</span>
+            </button>
+            <button class="reels-plat-btn" type="button" data-platform="instagram" role="tab" aria-selected="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+              </svg>
+              <span>Instagram</span>
+            </button>
+          </div>
+
+          <div class="reels-projects-bar">
+            <label class="saved-proj-label" for="saved-project-select">Saved Pages</label>
+            <select id="saved-project-select" class="select-control select-sm saved-project-select" title="Switch saved page scan">
+              <option value="">No saved pages yet</option>
+            </select>
+            <button class="btn btn-danger-ghost btn-sm is-hidden" id="btn-delete-saved-project" type="button" title="Delete saved page project">Delete</button>
+            <span class="tag reels-auth-pill" id="reels-auth-pill" title="Session / cookies status">Checking session</span>
+          </div>
+        </div>
+
+        <div class="analyzer-bar surface" id="fb-scanner-bar">
+          <div class="url-input-wrap">
+            <svg class="input-icon input-icon-accent" id="reels-url-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
+            </svg>
+            <input
+              type="url"
+              id="fb-page-url-input"
+              class="url-input"
+              placeholder="Paste Facebook Page URL (e.g. facebook.com/pagename/reels)"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button class="btn-inline-clear is-hidden" id="btn-fb-clear-url" type="button" title="Clear link" aria-label="Clear page link">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+            <button class="btn-inline" id="btn-fb-paste-url" type="button" title="Paste link">Paste</button>
+          </div>
+
+          <div class="analyzer-controls">
+            <div class="scan-fields-wrap">
+              <button class="btn btn-secondary btn-sm" id="btn-scan-fields-toggle" type="button" aria-expanded="false" aria-haspopup="true" title="Choose metadata fields to fetch">
+                <span>Scan Fields</span>
+                <span class="tag scan-fields-count tabular" id="scan-fields-count">2</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+              <div class="scan-fields-menu surface is-hidden" id="scan-fields-menu" role="menu">
+                <div class="scan-fields-menu-title">Safe bulk metadata</div>
+                <label class="scan-field-opt"><input type="checkbox" class="checkbox-control js-scan-field" value="caption" checked /><span>Full Caption &amp; Hashtags</span></label>
+                <label class="scan-field-opt"><input type="checkbox" class="checkbox-control js-scan-field" value="date" checked /><span>Posted Date</span></label>
+                <label class="scan-field-opt"><input type="checkbox" class="checkbox-control js-scan-field" value="likes" /><span>Likes &amp; Comments Count</span></label>
+                <div class="scan-fields-note">Comments &amp; Whisper load on-demand in Studio to keep your account safe.</div>
+              </div>
+            </div>
+
+            <select id="fb-scan-limit" class="select-control fb-limit-select" title="Max reels to load safely">
+              <option value="25">Latest 25</option>
+              <option value="50" selected>Latest 50</option>
+              <option value="100">Latest 100</option>
+              <option value="250">Latest 250</option>
+              <option value="1000">All (Safe pace)</option>
+            </select>
+
+            <button class="btn btn-primary" id="btn-fb-scan" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <span>Scan Reels</span>
+            </button>
+
+            <button class="btn btn-danger-ghost is-hidden" id="btn-fb-stop" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="6" width="12" height="12" rx="1.5" />
+              </svg>
+              <span>Stop Scan</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="inline-alert is-hidden" id="fb-scan-error" role="alert">
+          <span id="fb-scan-error-text"></span>
+          <button class="btn btn-secondary btn-sm is-hidden" id="btn-fb-goto-cookies" type="button">Set FB cookies.txt</button>
+        </div>
+
+        <!-- Live Scanning / Export Progress Strip -->
+        <div class="fb-status-strip surface is-hidden" id="fb-status-strip">
+          <div class="fb-status-left">
+            <span class="fb-pulse-dot" id="fb-status-dot"></span>
+            <span class="fb-status-msg" id="fb-status-msg">Scanning...</span>
+          </div>
+          <div class="fb-status-right">
+            <span class="fb-status-meta tabular" id="fb-status-meta">0 reels</span>
+            <button class="btn btn-secondary btn-sm is-hidden" id="btn-fb-open-export" type="button">Open file</button>
+            <button class="btn btn-danger-ghost btn-sm is-hidden" id="btn-fb-cancel-export" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <!-- Summary & Actions Toolbar (visible once reels exist) -->
+        <div class="fb-toolbar surface is-hidden" id="fb-results-toolbar">
+          <div class="fb-toolbar-top">
+            <div class="fb-summary-group">
+              <h3 class="fb-page-heading" id="fb-page-heading">Scanned Reels</h3>
+              <span class="tag" id="fb-total-count-pill">0 reels</span>
+              <span class="tag" id="fb-total-views-pill">0 views</span>
+            </div>
+
+            <div class="fb-filter-group">
+              <input type="search" id="fb-filter-input" class="input-control input-sm" placeholder="Filter by title..." />
+              <input type="text" id="fb-min-views-input" class="input-control input-sm fb-min-views-input" placeholder="Min views (e.g. 10K)" title="Show reels with at least this many views (supports K, M, B)" />
+              <select id="fb-sort-select" class="select-control select-sm" title="Sort reels">
+                <option value="views_desc" selected>Most Views</option>
+                <option value="views_asc">Least Views</option>
+                <option value="order">Newest First (Page Order)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="fb-toolbar-bottom">
+            <div class="fb-chips-group">
+              <button class="chip-btn" id="btn-fb-toggle-select-all" type="button">Select All</button>
+              <button class="chip-btn" id="btn-fb-select-top10" type="button">Top 10</button>
+              <button class="chip-btn" id="btn-fb-select-top25" type="button">Top 25</button>
+              <label class="fb-whisper-check" title="Show selection checkboxes on thumbnail top-left">
+                <input type="checkbox" id="fb-show-checkboxes" class="checkbox-control" />
+                <span>Show boxes</span>
+              </label>
+              <span class="fb-selected-label tabular" id="fb-selected-label">0 selected</span>
+            </div>
+
+            <div class="fb-export-actions">
+              <select id="fb-dl-quality" class="select-control select-sm" title="Quality for batch video download">
+                <option value="video_best">Best MP4</option>
+                <option value="video_1080" selected>1080p MP4</option>
+                <option value="video_720">720p MP4</option>
+              </select>
+
+              <button class="btn btn-secondary btn-sm" id="btn-fb-batch-download" type="button">Download Videos</button>
+
+              <span class="fb-toolbar-divider" aria-hidden="true"></span>
+
+              <label class="fb-whisper-check" title="Use offline Whisper AI when captions are missing">
+                <input type="checkbox" id="fb-use-whisper" class="checkbox-control" checked />
+                <span>Whisper AI</span>
+              </label>
+
+              <button class="btn btn-secondary btn-sm" id="btn-fb-export-txt" type="button">Transcripts (.txt)</button>
+              <button class="btn btn-secondary btn-sm" id="btn-fb-export-csv" type="button">Export .csv</button>
+              <button class="btn btn-primary btn-sm" id="btn-fb-export-md" type="button">Export Ranked .md</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Combo (1 + 2): Live Whisper Typewriter & Waveform Spotlight Stage -->
+        <div class="reels-export-drawer surface is-hidden" id="reels-export-drawer">
+          <div class="reels-drawer-head">
+            <div class="reels-drawer-title-wrap">
+              <span class="fb-pulse-dot" id="reels-drawer-dot"></span>
+              <strong id="reels-export-title">Live Whisper Transcription</strong>
+              <span class="tag tabular" id="reels-export-summary">0 / 0</span>
+              <span class="reels-spotlight-phase" id="reels-spotlight-phase"></span>
+            </div>
+            <div class="reels-drawer-actions">
+              <span class="reels-spotlight-eta tabular" id="reels-spotlight-eta"></span>
+              <button class="btn btn-primary btn-sm is-hidden" id="btn-drawer-open-file" type="button">Open File</button>
+              <button class="btn btn-danger-ghost btn-sm is-hidden" id="btn-drawer-cancel" type="button">Cancel</button>
+              <button class="btn btn-ghost btn-sm" id="btn-drawer-toggle" type="button">Hide</button>
+            </div>
+          </div>
+          <div class="reels-spotlight-body" id="reels-export-items"></div>
+        </div>
+
+        <!-- Empty State -->
+        <div class="empty-state surface" id="fb-empty-state">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="18" rx="3" />
+            <line x1="8" y1="3" x2="8" y2="21" />
+            <line x1="16" y1="3" x2="16" y2="21" />
+            <polygon points="10.5 9.5 14.5 12 10.5 14.5 10.5 9.5" fill="currentColor" stroke="none" />
+          </svg>
+          <p class="empty-title" id="reels-empty-title">Scan a Facebook Page for Reels</p>
+          <p class="empty-sub" id="reels-empty-sub">Paste any Facebook Page or Instagram profile link above to scan Reels newest-first, inspect captions &amp; transcripts, or export a ranked report</p>
+        </div>
+
+        <!-- 9:16 Portrait Reels Grid -->
+        <div class="fb-reels-grid" id="fb-reels-grid"></div>
+
+        <!-- Incremental Continuation Bar -->
+        <div class="reels-load-more-bar surface is-hidden" id="reels-load-more-bar">
+          <span class="reels-load-more-info tabular" id="reels-load-more-info">Showing 0 reels in page order</span>
+          <div class="reels-load-more-btns">
+            <button class="btn btn-secondary btn-sm" id="btn-reels-load-25" type="button">Load +25 More</button>
+            <button class="btn btn-primary btn-sm" id="btn-reels-load-50" type="button">Load +50 More</button>
+          </div>
+        </div>
+        </div>
+
+        <!-- Full-Tab 3-Column Reel Studio (Replaces Popup Modal) -->
+        <div class="reels-studio-view is-hidden" id="reels-studio-view">
+          <div class="studio-topbar surface">
+            <div class="studio-topbar-left">
+              <button class="btn btn-secondary btn-sm" id="btn-studio-back" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="19" y1="12" x2="5" y2="12" />
+                  <polyline points="12 19 5 12 12 5" />
+                </svg>
+                <span>Back to Grid</span>
+              </button>
+              <button class="btn btn-secondary btn-sm" id="btn-studio-toggle-rail" type="button" title="Show or hide All Reels list">Reels List</button>
+              <span class="tag tabular" id="studio-position-pill">1 / 1</span>
+              <div class="studio-title-wrap">
+                <h3 class="studio-title" id="inspector-modal-title">Reel Studio</h3>
+                <span class="studio-subtitle tabular" id="inspector-modal-sub">Reels Hub</span>
+              </div>
+            </div>
+
+            <div class="studio-topbar-actions">
+              <button class="btn btn-secondary btn-sm" id="btn-studio-prev" type="button" title="Previous Reel">Prev</button>
+              <button class="btn btn-secondary btn-sm" id="btn-studio-next" type="button" title="Next Reel">Next</button>
+              <button class="btn btn-secondary btn-sm" id="btn-inspector-fetch-details" type="button">Fetch Details</button>
+              <button class="btn btn-secondary btn-sm" id="btn-inspector-open-url" type="button">Open Link</button>
+              <button class="btn btn-primary btn-sm" id="btn-inspector-download" type="button">Download MP4</button>
+            </div>
+          </div>
+
+          <div class="studio-columns">
+            <!-- Col 1: Compact Left Rail Video Switcher -->
+            <aside class="studio-switcher-col surface">
+              <div class="studio-col-head">
+                <span>All Reels</span>
+                <span class="tag tabular" id="studio-switcher-count">0</span>
+              </div>
+              <input type="search" id="studio-switcher-search" class="input-control input-sm" placeholder="Jump..." />
+              <div class="studio-switcher-list" id="studio-switcher-list"></div>
+            </aside>
+
+            <!-- Col 2: Separate Metadata, Caption & Scrollable Comments Panel -->
+            <div class="studio-meta-card surface" id="studio-meta-card">
+              <div class="studio-col-head">
+                <span>Details &amp; Comments</span>
+                <button class="btn btn-secondary btn-sm studio-narrow-only" id="btn-meta-back-transcript" type="button">← Transcript</button>
+              </div>
+              <div class="inspector-stat-grid studio-stat-grid">
+                <div class="inspector-stat-box">
+                  <span class="inspector-stat-label">Views</span>
+                  <strong class="tabular" id="inspector-views">0</strong>
+                </div>
+                <div class="inspector-stat-box">
+                  <span class="inspector-stat-label">Likes</span>
+                  <strong class="tabular" id="inspector-likes">—</strong>
+                </div>
+                <div class="inspector-stat-box">
+                  <span class="inspector-stat-label">Comments</span>
+                  <strong class="tabular" id="inspector-comments-count">—</strong>
+                </div>
+                <div class="inspector-stat-box studio-stat-wide">
+                  <span class="inspector-stat-label">Posted Date &amp; Time</span>
+                  <strong class="tabular" id="inspector-posted-at">—</strong>
+                </div>
+              </div>
+
+              <div class="inspector-section">
+                <div class="inspector-section-head">
+                  <span>Full Caption &amp; Hashtags</span>
+                  <button class="btn btn-ghost btn-sm" id="btn-inspector-copy-caption" type="button">Copy</button>
+                </div>
+                <div class="inspector-caption-box studio-caption-box" id="inspector-caption">No caption extracted yet. Click "Fetch Details" to load full caption.</div>
+              </div>
+
+              <div class="inspector-section studio-comments-section">
+                <div class="inspector-section-head">
+                  <span>Comments</span>
+                  <span class="tag tabular" id="studio-comments-badge">0</span>
+                </div>
+                <div class="inspector-comments-list studio-comments-list" id="inspector-comments-list">
+                  <span class="inspector-empty-note">No comments loaded yet.</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Col 3 (Next to Player): Voice-Synced Transcript Studio & Editor -->
+            <div class="studio-editor-col surface">
+              <div class="tr-editor-head">
+                <div class="tr-editor-controls">
+                  <div class="studio-tr-mode-tabs" role="tablist" aria-label="Transcript mode">
+                    <button class="reels-plat-btn active" id="btn-tr-mode-sync" type="button" role="tab" aria-selected="true">Voice Sync</button>
+                    <button class="reels-plat-btn" id="btn-tr-mode-edit" type="button" role="tab" aria-selected="false">Edit Text</button>
+                    <button class="reels-plat-btn studio-narrow-only" id="btn-tr-mode-details" type="button" role="tab" aria-selected="false">Details</button>
+                  </div>
+                  <select id="tr-editor-model" class="select-control select-sm" title="Whisper model">
+                    <option value="tiny">Tiny (Fast)</option>
+                    <option value="base" selected>Base (English)</option>
+                    <option value="small">Small (Best)</option>
+                  </select>
+                  <select id="tr-editor-lang" class="select-control select-sm" title="Language">
+                    <option value="en" selected>English (en)</option>
+                    <option value="auto">Auto Detect</option>
+                  </select>
+                  <button class="btn btn-primary btn-sm" id="btn-tr-generate" type="button">Generate with Whisper</button>
+                </div>
+                <span class="tag tabular" id="tr-editor-source-badge">Draft</span>
+              </div>
+
+              <!-- Live Voice-Synced Interactive Cue List -->
+              <div class="tr-sync-pane" id="tr-sync-pane">
+                <div class="tr-sync-hint">Play the video to auto-highlight spoken lines. Click any line to jump to that moment.</div>
+                <div class="tr-sync-list" id="tr-sync-list"></div>
+              </div>
+
+              <!-- Text Editor Pane -->
+              <div class="tr-edit-pane is-hidden" id="tr-edit-pane">
+                <div class="tr-editor-toolbar">
+                  <div class="tr-find-group">
+                    <input type="text" id="tr-find-input" class="input-control input-sm" placeholder="Find..." />
+                    <input type="text" id="tr-replace-input" class="input-control input-sm" placeholder="Replace..." />
+                    <button class="btn btn-secondary btn-sm" id="btn-tr-replace-all" type="button">Replace All</button>
+                  </div>
+                  <div class="tr-cleanup-group">
+                    <button class="chip-btn" id="btn-tr-remove-ts" type="button" title="Strip [00:00] timestamps">No Timestamps</button>
+                    <button class="chip-btn" id="btn-tr-fix-space" type="button" title="Clean extra spaces &amp; line breaks">Fix Spacing</button>
+                  </div>
+                </div>
+                <textarea id="tr-editor-textarea" class="textarea-control tr-editor-textarea" placeholder="Click 'Generate with Whisper' or type/paste transcript here..."></textarea>
+              </div>
+
+              <div class="tr-editor-footer">
+                <span class="tr-editor-stats tabular" id="tr-editor-stats">0 words • 0 chars</span>
+                <div class="tr-editor-actions">
+                  <button class="btn btn-secondary btn-sm" id="btn-tr-copy" type="button">Copy</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-tr-export-txt" type="button">.txt</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-tr-export-srt" type="button">.srt</button>
+                  <button class="btn btn-primary btn-sm" id="btn-tr-save" type="button">Save Draft</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Col 4 (Far Right - CapCut Style): Large Full-Height 9:16 Video Player -->
+            <div class="studio-player-col">
+              <div class="studio-player-card surface">
+                <div class="studio-col-head">
+                  <span>Player</span>
+                  <span class="inspector-rank-badge tabular studio-player-rank" id="inspector-rank-badge">#1</span>
+                </div>
+                <div class="studio-video-stage">
+                  <img id="inspector-thumb" class="studio-video-poster" alt="Reel preview" />
+                  <video id="studio-video-player" class="studio-video-el is-hidden" controls playsinline preload="metadata"></video>
+                  <div class="studio-video-overlay is-hidden" id="studio-video-overlay">
+                    <span id="studio-video-status">Loading video stream...</span>
+                  </div>
+                </div>
+                <div class="studio-player-controls">
+                  <button class="btn btn-secondary btn-sm" id="btn-studio-play-toggle" type="button">Load &amp; Play</button>
+                  <div class="studio-speed-pills" id="studio-speed-pills" role="group" aria-label="Playback speed">
+                    <button class="chip-btn is-active" type="button" data-speed="1">1x</button>
+                    <button class="chip-btn" type="button" data-speed="1.25">1.25x</button>
+                    <button class="chip-btn" type="button" data-speed="1.5">1.5x</button>
+                    <button class="chip-btn" type="button" data-speed="2">2x</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Organized Multi-Tab Settings -->
       <section class="tab-panel" id="panel-settings">
-        <div class="settings-grid">
-          <div class="surface settings-card">
-            <div class="card-header">
-              <div class="settings-title-stack">
-                <h3 class="section-title">Python &amp; media engine</h3>
+        <div class="settings-shell">
+          <!-- Left Settings Sub-navigation Column -->
+          <div class="settings-nav-col">
+            <h2 class="settings-main-heading">Settings</h2>
+            <nav class="settings-subnav" role="tablist" aria-label="Settings categories">
+              <button class="settings-nav-btn is-active" data-settings-tab="appearance" role="tab" aria-selected="true" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                  <line x1="8" y1="21" x2="16" y2="21" />
+                  <line x1="12" y1="17" x2="12" y2="21" />
+                </svg>
+                <span>Appearance</span>
+              </button>
+
+              <button class="settings-nav-btn" data-settings-tab="downloads" role="tab" aria-selected="false" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>Downloads</span>
+              </button>
+
+              <button class="settings-nav-btn" data-settings-tab="cookies" role="tab" aria-selected="false" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>Accounts &amp; Cookies</span>
+              </button>
+
+              <button class="settings-nav-btn" data-settings-tab="automation" role="tab" aria-selected="false" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span>Automation &amp; Studio</span>
+              </button>
+
+              <button class="settings-nav-btn" data-settings-tab="engine" role="tab" aria-selected="false" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="16" rx="2" ry="2" />
+                  <rect x="9" y="9" width="6" height="6" />
+                  <line x1="9" y1="1" x2="9" y2="4" />
+                  <line x1="15" y1="1" x2="15" y2="4" />
+                  <line x1="9" y1="20" x2="9" y2="23" />
+                  <line x1="15" y1="20" x2="15" y2="23" />
+                  <line x1="20" y1="9" x2="23" y2="9" />
+                  <line x1="20" y1="14" x2="23" y2="14" />
+                  <line x1="1" y1="9" x2="4" y2="9" />
+                  <line x1="1" y1="14" x2="4" y2="14" />
+                </svg>
+                <span>Engine</span>
+              </button>
+
+              <button class="settings-nav-btn" data-settings-tab="shortcuts" role="tab" aria-selected="false" type="button">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="6" width="20" height="12" rx="2" />
+                  <line x1="6" y1="10" x2="6.01" y2="10" />
+                  <line x1="10" y1="10" x2="10.01" y2="10" />
+                  <line x1="14" y1="10" x2="14.01" y2="10" />
+                  <line x1="18" y1="10" x2="18.01" y2="10" />
+                  <line x1="8" y1="14" x2="16" y2="14" />
+                </svg>
+                <span>Shortcuts</span>
+              </button>
+            </nav>
+          </div>
+
+          <!-- Right Settings Sub-panels -->
+          <div class="settings-content-col">
+            <!-- Sub-panel 1: Appearance -->
+            <div class="settings-subpanel is-active" id="settings-pane-appearance">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Appearance</h3>
+                  <p class="settings-pane-sub">Theme and aurora background motion across the app.</p>
+                </div>
+              </div>
+
+              <div class="settings-rows">
+                <div class="surface setting-card-row setting-card-col">
+                  <div class="appearance-header">
+                    <div class="setting-row-copy">
+                      <span class="setting-row-title" id="appearance-label">Theme</span>
+                      <span class="setting-row-desc">System follows your Windows theme.</span>
+                    </div>
+                  </div>
+                  <div class="segmented-control" id="theme-segmented" role="radiogroup" aria-labelledby="appearance-label">
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-theme-option="light" tabindex="-1">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4" />
+                        <line x1="12" y1="2" x2="12" y2="4" />
+                        <line x1="12" y1="20" x2="12" y2="22" />
+                        <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+                        <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+                        <line x1="2" y1="12" x2="4" y2="12" />
+                        <line x1="20" y1="12" x2="22" y2="12" />
+                        <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+                        <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
+                      </svg>
+                      <span>Light</span>
+                    </button>
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-theme-option="dark" tabindex="-1">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                      </svg>
+                      <span>Dark</span>
+                    </button>
+                    <button type="button" class="segmented-btn is-active" role="radio" aria-checked="true" data-theme-option="system" tabindex="0">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                        <line x1="8" y1="21" x2="16" y2="21" />
+                        <line x1="12" y1="17" x2="12" y2="21" />
+                      </svg>
+                      <span>System</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row setting-card-col">
+                  <div class="appearance-header">
+                    <div class="setting-row-copy">
+                      <span class="setting-row-title" id="gradient-label">Background gradient</span>
+                      <span class="setting-row-desc">Aurora motion across the workspace canvas.</span>
+                    </div>
+                  </div>
+                  <div class="segmented-control" id="gradient-segmented" role="radiogroup" aria-labelledby="gradient-label">
+                    <button type="button" class="segmented-btn is-active" role="radio" aria-checked="true" data-gradient-option="animated" tabindex="0">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 12c2.5-4 5.5-4 8 0s5.5 4 8 0 2-2 4-2" />
+                        <path d="M2 17c2.5-3 5.5-3 8 0s5.5 3 8 0 2-1.5 4-1.5" />
+                      </svg>
+                      <span>Animated</span>
+                    </button>
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-gradient-option="static" tabindex="-1">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8" />
+                      </svg>
+                      <span>Static</span>
+                    </button>
+                    <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-gradient-option="off" tabindex="-1">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" />
+                        <line x1="5.6" y1="5.6" x2="18.4" y2="18.4" />
+                      </svg>
+                      <span>Off</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-panel 2: Downloads -->
+            <div class="settings-subpanel" id="settings-pane-downloads">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Downloads</h3>
+                  <p class="settings-pane-sub">Save location, default format quality, and queue limits.</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">Save preferences</button>
+              </div>
+
+              <div class="settings-rows">
+                <div class="surface setting-card-row setting-card-col">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-output-dir">Default save folder</label>
+                    <span class="setting-row-desc">Where downloaded videos, audio files, and transcripts are stored.</span>
+                  </div>
+                  <div class="input-with-btn">
+                    <input type="text" id="set-output-dir" class="input-control" />
+                    <button class="btn btn-secondary btn-sm" id="btn-set-browse-output" type="button">Change</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-settings-open-folder" type="button">Open</button>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-default-format">Default quality</label>
+                    <span class="setting-row-desc">Applied automatically to paste downloads and bulk queues.</span>
+                  </div>
+                  <div class="setting-row-control">
+                    <select id="set-default-format" class="select-control">
+                      <option value="video_best">Best Available MP4</option>
+                      <option value="video_2160">4K MP4 (2160p)</option>
+                      <option value="video_1440">2K MP4 (1440p)</option>
+                      <option value="video_1080">1080p Full HD MP4</option>
+                      <option value="video_720">720p HD MP4</option>
+                      <option value="video_480">480p SD MP4</option>
+                      <option value="video_360">360p MP4</option>
+                      <option value="audio_mp3">Audio MP3 (320 kbps)</option>
+                      <option value="audio_m4a">Audio M4A (Best)</option>
+                      <option value="audio_wav">Audio WAV (Lossless)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-concurrent">Parallel downloads</label>
+                    <span class="setting-row-desc">Maximum number of active downloads running simultaneously.</span>
+                  </div>
+                  <div class="setting-row-control">
+                    <select id="set-concurrent" class="select-control">
+                      <option value="1">1 at a time</option>
+                      <option value="2">2 parallel</option>
+                      <option value="3">3 parallel</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-panel 3: Accounts & Cookies -->
+            <div class="settings-subpanel" id="settings-pane-cookies">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Accounts &amp; Cookies</h3>
+                  <p class="settings-pane-sub">Cookie sessions for Instagram Reels and Facebook Page scanning (no password needed).</p>
+                </div>
+                <button class="btn btn-primary btn-sm js-save-prefs" type="button">Save preferences</button>
+              </div>
+
+              <div class="settings-rows">
+                <div class="surface setting-card-row setting-card-col" id="ig-session-box">
+                  <div class="ig-session-title-row">
+                    <span class="ig-status-dot" id="ig-status-dot"></span>
+                    <span class="setting-row-title">Instagram cookies.txt / Session</span>
+                    <span class="tag" id="ig-status-badge">Not connected</span>
+                    <div class="ig-session-actions" style="margin-left:auto;">
+                      <button class="btn btn-secondary btn-sm" id="btn-settings-connect-ig" type="button">Connect Instagram</button>
+                      <button class="btn btn-ghost btn-sm is-hidden" id="btn-settings-disconnect-ig" type="button">Disconnect</button>
+                    </div>
+                  </div>
+                  <span class="setting-row-desc" id="ig-status-sub">Log in once inside the app or select exported Instagram cookies.txt (no password needed).</span>
+                  <div class="input-with-btn">
+                    <input type="text" id="set-ig-cookies-file" class="input-control" placeholder="Select Instagram cookies.txt..." readonly />
+                    <button class="btn btn-secondary btn-sm" id="btn-set-browse-ig-cookies" type="button">Browse</button>
+                    <button class="btn btn-ghost btn-sm is-hidden" id="btn-set-clear-ig-cookies" type="button">Clear</button>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row setting-card-col" id="fb-cookies-box">
+                  <div class="ig-session-title-row">
+                    <span class="ig-status-dot" id="fb-status-dot"></span>
+                    <span class="setting-row-title">Facebook cookies.txt (Reels Scanner)</span>
+                    <span class="tag" id="fb-status-badge">Not set</span>
+                  </div>
+                  <span class="setting-row-desc" id="fb-status-sub">Export cookies.txt from a secondary Facebook browser session to scan full Pages without typing a password.</span>
+                  <div class="input-with-btn">
+                    <input type="text" id="set-fb-cookies-file" class="input-control" placeholder="Select secondary Facebook cookies.txt..." readonly />
+                    <button class="btn btn-secondary btn-sm" id="btn-set-browse-fb-cookies" type="button">Browse</button>
+                    <button class="btn btn-ghost btn-sm is-hidden" id="btn-set-clear-fb-cookies" type="button">Clear</button>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-cookies">Default browser cookies</label>
+                    <span class="setting-row-desc">Optional fallback browser profile if dedicated IG/FB cookies aren't used.</span>
+                  </div>
+                  <div class="setting-row-control">
+                    <select id="set-cookies" class="select-control">
+                      <option value="none">None (Auto IG / FB Sessions)</option>
+                      <option value="ig_session">Connected Instagram Session</option>
+                      <option value="firefox">Firefox</option>
+                      <option value="chrome">Chrome</option>
+                      <option value="edge">Edge</option>
+                      <option value="brave">Brave</option>
+                      <option value="opera">Opera</option>
+                      <option value="vivaldi">Vivaldi</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-panel 4: Automation & Studio -->
+            <div class="settings-subpanel" id="settings-pane-automation">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Automation &amp; Studio</h3>
+                  <p class="settings-pane-sub">Clipboard behaviors and AIPY Video Studio project integration.</p>
+                </div>
+                <button class="btn btn-primary btn-sm js-save-prefs" type="button">Save preferences</button>
+              </div>
+
+              <div class="settings-rows">
+                <label class="surface setting-card-row switch-row" for="set-clipboard-autodetect">
+                  <span class="setting-row-copy">
+                    <span class="setting-row-title">Clipboard auto-detect</span>
+                    <span class="setting-row-desc">Detect copied media links silently when the window gains focus.</span>
+                  </span>
+                  <span class="switch-control">
+                    <input type="checkbox" id="set-clipboard-autodetect" class="switch-input" checked />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <label class="surface setting-card-row switch-row" for="set-auto-download-paste">
+                  <span class="setting-row-copy">
+                    <span class="setting-row-title">Auto preview &amp; download on paste</span>
+                    <span class="setting-row-desc">Immediately analyze pasted link, preview thumbnail, and start download.</span>
+                  </span>
+                  <span class="switch-control">
+                    <input type="checkbox" id="set-auto-download-paste" class="switch-input" checked />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <div class="surface setting-card-row setting-card-col">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-studio-root">AIPY Video Studio folder</label>
+                    <span class="setting-row-desc">Projects directory scanned when sending completed media to Studio.</span>
+                  </div>
+                  <div class="input-with-btn">
+                    <input type="text" id="set-studio-root" class="input-control" />
+                    <button class="btn btn-secondary btn-sm" id="btn-set-browse-studio" type="button">Change</button>
+                  </div>
+                </div>
+
+                <div class="surface setting-card-row">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-whisper-cpu">Whisper CPU usage</label>
+                    <span class="setting-row-desc">Limits CPU threads during transcription so your laptop stays responsive.</span>
+                  </div>
+                  <select id="set-whisper-cpu" class="select-control select-sm">
+                    <option value="low">Low (25% cores)</option>
+                    <option value="balanced" selected>Balanced (50% cores)</option>
+                    <option value="max">Max (75% cores)</option>
+                  </select>
+                </div>
+
+                <div class="surface setting-card-row">
+                  <div class="setting-row-copy">
+                    <label class="setting-row-title" for="set-whisper-model">Default Whisper model</label>
+                    <span class="setting-row-desc">Base (145 MB) gives fast, accurate English transcripts.</span>
+                  </div>
+                  <select id="set-whisper-model" class="select-control select-sm">
+                    <option value="tiny">Tiny (75 MB - Fastest)</option>
+                    <option value="base" selected>Base (145 MB - English)</option>
+                    <option value="small">Small (465 MB - Best)</option>
+                  </select>
+                </div>
+
+                <label class="surface setting-card-row switch-row" for="set-keep-whisper-audio">
+                  <span class="setting-row-copy">
+                    <span class="setting-row-title">Keep extracted Whisper audio</span>
+                    <span class="setting-row-desc">Off by default — temp audio files are auto-deleted right after transcribing.</span>
+                  </span>
+                  <span class="switch-control">
+                    <input type="checkbox" id="set-keep-whisper-audio" class="switch-input" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Sub-panel 5: Engine -->
+            <div class="settings-subpanel" id="settings-pane-engine">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Engine</h3>
+                  <p class="settings-pane-sub">Installed Python runtime, WebView2 host, yt-dlp extractor, and FFmpeg.</p>
+                </div>
                 <div class="engine-pill tabular" id="engine-status-pill" title="yt-dlp and FFmpeg status">
                   <span class="status-dot" id="engine-dot"></span>
                   <span id="engine-status-text">Checking engine</span>
                 </div>
               </div>
-              <div class="card-actions">
+
+              <div class="settings-engine-actions">
                 <button class="btn btn-secondary btn-sm" id="btn-recheck-env" type="button">Re-check</button>
                 <button class="btn btn-secondary btn-sm" id="btn-install-missing" type="button">Repair packages</button>
                 <button class="btn btn-secondary btn-sm" id="btn-settings-update-ytdlp" type="button">Update yt-dlp</button>
+                <button class="btn btn-primary btn-sm" id="btn-download-whisper" type="button">Download Whisper Model</button>
               </div>
+
+              <div class="surface setting-card-row" id="app-update-card">
+                <div class="setting-row-copy">
+                  <span class="setting-row-title">AIPY Media Grabber <span class="tag tabular" id="app-version-pill">v1.1.0</span></span>
+                  <span class="setting-row-desc" id="app-update-status">Check GitHub Releases for the latest installer update.</span>
+                </div>
+                <div class="app-update-actions">
+                  <button class="btn btn-secondary btn-sm" id="btn-check-app-update" type="button">Check for updates</button>
+                  <button class="btn btn-primary btn-sm is-hidden" id="btn-install-app-update" type="button">Update Now</button>
+                </div>
+              </div>
+
+              <div class="surface setting-card-row whisper-engine-card" id="whisper-engine-card">
+                <div class="setting-row-copy">
+                  <span class="setting-row-title">Offline Whisper AI (faster-whisper)</span>
+                  <span class="setting-row-desc" id="whisper-engine-status">Checking Whisper model cache...</span>
+                </div>
+                <span class="tag tabular" id="whisper-cpu-pill">Balanced CPU</span>
+              </div>
+
+              <div class="env-list" id="env-list"></div>
             </div>
-            <div class="env-list" id="env-list"></div>
-          </div>
 
-          <div class="surface settings-card">
-            <div class="card-header">
-              <h3 class="section-title">Downloader preferences</h3>
-              <button class="btn btn-primary btn-sm" id="btn-save-settings" type="button">Save preferences</button>
-            </div>
-
-            <div class="form-stack">
-              <div class="field-group">
-                <label class="field-label" for="set-output-dir">Default save folder</label>
-                <div class="input-with-btn">
-                  <input type="text" id="set-output-dir" class="input-control" />
-                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-output" type="button">Change</button>
-                  <button class="btn btn-ghost btn-sm" id="btn-settings-open-folder" type="button">Open</button>
+            <!-- Sub-panel 6: Shortcuts -->
+            <div class="settings-subpanel" id="settings-pane-shortcuts">
+              <div class="settings-pane-header">
+                <div>
+                  <h3 class="settings-pane-title">Shortcuts</h3>
+                  <p class="settings-pane-sub">Keyboard shortcuts across Downloader, Queue, and History.</p>
                 </div>
               </div>
 
-              <div class="form-two-col">
-                <div class="field-group">
-                  <label class="field-label" for="set-default-format">Default quality</label>
-                  <select id="set-default-format" class="select-control">
-                    <option value="video_best">Best Available MP4</option>
-                    <option value="video_2160">4K MP4 (2160p)</option>
-                    <option value="video_1440">2K MP4 (1440p)</option>
-                    <option value="video_1080">1080p Full HD MP4</option>
-                    <option value="video_720">720p HD MP4</option>
-                    <option value="video_480">480p SD MP4</option>
-                    <option value="video_360">360p MP4</option>
-                    <option value="audio_mp3">Audio MP3 (320 kbps)</option>
-                    <option value="audio_m4a">Audio M4A (Best)</option>
-                    <option value="audio_wav">Audio WAV (Lossless)</option>
-                  </select>
+              <div class="shortcuts-list">
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Focus and select link box</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">L</kbd></span>
                 </div>
-
-                <div class="field-group">
-                  <label class="field-label" for="set-cookies">Default browser cookies</label>
-                  <select id="set-cookies" class="select-control">
-                    <option value="none">None (Auto IG Session)</option>
-                    <option value="ig_session">Connected Instagram Session</option>
-                    <option value="firefox">Firefox</option>
-                    <option value="chrome">Chrome</option>
-                    <option value="edge">Edge</option>
-                    <option value="brave">Brave</option>
-                    <option value="opera">Opera</option>
-                    <option value="vivaldi">Vivaldi</option>
-                    <option value="cookies_file">Custom cookies.txt file</option>
-                  </select>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Paste clipboard and analyze</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Shift</kbd><kbd class="keycap">V</kbd></span>
+                </div>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Download or queue active item</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">Enter</kbd></span>
+                </div>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Open bulk import</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">B</kbd></span>
+                </div>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Switch tabs (Downloader / History / Reels Hub / Settings)</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd><kbd class="keycap">4</kbd></span>
+                </div>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Toggle shortcuts reference</span>
+                  <span class="shortcut-keys"><kbd class="keycap">?</kbd> <span class="shortcut-or">or</span> <kbd class="keycap">Ctrl</kbd><kbd class="keycap">/</kbd></span>
+                </div>
+                <div class="surface setting-card-row shortcut-card-row">
+                  <span class="setting-row-title">Close active dialog</span>
+                  <span class="shortcut-keys"><kbd class="keycap">Esc</kbd></span>
                 </div>
               </div>
-
-              <div class="field-group is-hidden" id="set-cookies-file-group">
-                <label class="field-label" for="set-cookies-file">Custom Netscape cookies.txt</label>
-                <div class="input-with-btn">
-                  <input type="text" id="set-cookies-file" class="input-control" placeholder="Select exported cookies.txt..." readonly />
-                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-cookies" type="button">Browse</button>
-                </div>
-              </div>
-
-              <div class="ig-session-row" id="ig-session-box">
-                <div class="ig-session-info">
-                  <div class="ig-session-title-row">
-                    <span class="ig-status-dot" id="ig-status-dot"></span>
-                    <span class="toggle-title">Instagram session</span>
-                    <span class="tag" id="ig-status-badge">Not connected</span>
-                  </div>
-                  <span class="toggle-sub" id="ig-status-sub">Log in once inside the app to download any public, share, or login-gated reel automatically.</span>
-                </div>
-                <div class="ig-session-actions">
-                  <button class="btn btn-secondary btn-sm" id="btn-settings-connect-ig" type="button">Connect Instagram</button>
-                  <button class="btn btn-ghost btn-sm is-hidden" id="btn-settings-disconnect-ig" type="button">Disconnect</button>
-                </div>
-              </div>
-
-              <div class="field-group">
-                <label class="field-label" for="set-concurrent">Parallel downloads</label>
-                <select id="set-concurrent" class="select-control">
-                  <option value="1">1 at a time</option>
-                  <option value="2">2 parallel</option>
-                  <option value="3">3 parallel</option>
-                </select>
-              </div>
-
-              <div class="field-group">
-                <label class="field-label" for="set-studio-root">AIPY Video Studio folder</label>
-                <div class="input-with-btn">
-                  <input type="text" id="set-studio-root" class="input-control" />
-                  <button class="btn btn-secondary btn-sm" id="btn-set-browse-studio" type="button">Change</button>
-                </div>
-              </div>
-
-              <label class="toggle-row" for="set-clipboard-autodetect">
-                <input type="checkbox" id="set-clipboard-autodetect" class="checkbox-control" checked />
-                <span class="toggle-copy">
-                  <span class="toggle-title">Clipboard auto-detect</span>
-                  <span class="toggle-sub">Detect copied media links silently when the window gains focus</span>
-                </span>
-              </label>
             </div>
           </div>
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   </div>
 
   <!-- Bulk Import Modal -->
@@ -531,13 +1361,12 @@
           <div class="field-group">
             <label class="field-label" for="bulk-cookies-select">Browser cookies</label>
             <select id="bulk-cookies-select" class="select-control">
-              <option value="none">None (Auto IG Session)</option>
+              <option value="none">None (Auto IG / FB Sessions)</option>
               <option value="ig_session">Connected Instagram Session</option>
               <option value="firefox">Firefox</option>
               <option value="chrome">Chrome</option>
               <option value="edge">Edge</option>
               <option value="brave">Brave</option>
-              <option value="cookies_file">Custom cookies.txt file</option>
             </select>
           </div>
 
@@ -632,8 +1461,8 @@
             <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">B</kbd></span>
           </div>
           <div class="shortcut-row">
-            <span>Switch tabs (Downloader / History / Settings)</span>
-            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd></span>
+            <span>Switch tabs (Downloader / History / Reels Hub / Settings)</span>
+            <span class="shortcut-keys"><kbd class="keycap">Ctrl</kbd><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd><kbd class="keycap">4</kbd></span>
           </div>
           <div class="shortcut-row">
             <span>Toggle shortcuts reference</span>

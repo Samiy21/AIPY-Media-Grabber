@@ -29,6 +29,7 @@ from backend.utils import (
     format_eta,
     format_speed,
     is_valid_url,
+    resolve_smart_media_title,
     safe_filename,
     validate_trim_range,
 )
@@ -208,6 +209,7 @@ class DownloadJob:
     needs_cookies: bool = False
     needs_instagram_login: bool = False
     duration_text: str = "--:--"
+    aspect_ratio: float | None = None
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
@@ -241,6 +243,7 @@ class DownloadJob:
             "needs_cookies": self.needs_cookies,
             "needs_instagram_login": self.needs_instagram_login,
             "duration_text": self.duration_text,
+            "aspect_ratio": self.aspect_ratio,
             "created_at": self.created_at,
         }
 
@@ -259,6 +262,7 @@ class QueueManager:
         self._emit_lock = threading.Lock()
         self._conc_cond = threading.Condition()
         self._active_count = 0
+        self._active_meta_social = 0
         self._max_concurrent = max(1, min(3, int(storage.get_settings().get("max_concurrent", 2))))
         self._jobs: dict[str, DownloadJob] = {}
         self._order: list[str] = []
@@ -312,6 +316,12 @@ class QueueManager:
         if preset == "subs_only" and subtitle_mode == "none":
             subtitle_mode = "txt"
 
+        raw_ar = payload.get("aspect_ratio")
+        try:
+            aspect_ratio = float(raw_ar) if raw_ar else None
+        except (TypeError, ValueError):
+            aspect_ratio = None
+
         job = DownloadJob(
             job_id=uuid.uuid4().hex[:10],
             url=url,
@@ -327,6 +337,7 @@ class QueueManager:
             subtitle_lang=(payload.get("subtitle_lang") or "en").strip() or "en",
             output_dir=output_dir,
             duration_text=payload.get("duration_text") or "--:--",
+            aspect_ratio=aspect_ratio,
         )
 
         with self._lock:
@@ -409,15 +420,22 @@ class QueueManager:
         return self.list_jobs()
 
     def _run_job(self, job_id: str) -> None:
+        is_meta_social = False
         with self._conc_cond:
-            while not self._shutting_down and self._active_count >= self._max_concurrent:
+            while not self._shutting_down:
                 job_check = self._jobs.get(job_id)
                 if not job_check or job_check.cancel_event.is_set() or job_check.status == "cancelled":
                     return
+                is_meta_social = job_check.platform in ("Instagram", "Facebook")
+                # Account Safety Shield: allow max 1 concurrent IG/FB job so cookie sessions aren't hammered
+                if self._active_count < self._max_concurrent and (not is_meta_social or self._active_meta_social == 0):
+                    break
                 self._conc_cond.wait(timeout=0.3)
             if self._shutting_down:
                 return
             self._active_count += 1
+            if is_meta_social:
+                self._active_meta_social += 1
 
         try:
             with self._lock:
@@ -470,8 +488,12 @@ class QueueManager:
                     job.eta_text = "--"
                 self._emit(job, force=True)
         finally:
+            if is_meta_social and not self._shutting_down:
+                time.sleep(1.3)
             with self._conc_cond:
                 self._active_count = max(0, self._active_count - 1)
+                if is_meta_social:
+                    self._active_meta_social = max(0, self._active_meta_social - 1)
                 self._conc_cond.notify_all()
 
     def _execute_ytdlp(self, job: DownloadJob) -> None:
@@ -616,10 +638,12 @@ class QueueManager:
         out_dir.mkdir(parents=True, exist_ok=True)
         outtmpl = str(out_dir / "%(title).110B [%(id)s].%(ext)s")
 
+        fb_cookies_file = str(self.storage.get_settings().get("fb_cookies_file", "") or "")
         cookie_opts, cookie_source = resolve_cookie_options(
             job.url,
             cookies_browser=job.cookies_browser,
             cookies_file=job.cookies_file,
+            fb_cookies_file=fb_cookies_file,
         )
 
         def build_opts(
@@ -748,8 +772,13 @@ class QueueManager:
         if not info:
             raise RuntimeError("yt-dlp returned no output info.")
 
-        real_title = info.get("title") or job.title
+        real_title = resolve_smart_media_title(info, fallback=job.title)
         real_duration = info.get("duration")
+        info_w = info.get("width")
+        info_h = info.get("height")
+        resolved_ar = job.aspect_ratio
+        if not resolved_ar and info_w and info_h and float(info_h) > 0:
+            resolved_ar = round(float(info_w) / float(info_h), 4)
 
         # Resolve final media file path
         final_media_path = ""
@@ -847,9 +876,60 @@ class QueueManager:
                     final_sub_path = str(primary_sub)
                 captured_subs.append(final_sub_path)
             elif is_subs_only:
-                raise RuntimeError(
-                    f"No subtitles/captions found for language '{job.subtitle_lang}' on this video."
+                # Offline Whisper AI fallback for platforms without native subtitles (Instagram, Facebook, TikTok, etc.)
+                from backend.fb_transcript import extract_reel_transcript
+
+                st_now = self.storage.get_settings()
+                w_model = str(st_now.get("whisper_model") or "base")
+                w_cpu = str(st_now.get("whisper_cpu_mode") or "balanced")
+
+                def _on_whisper_status(msg: str) -> None:
+                    if job.cancel_event.is_set():
+                        raise DownloadCancelledError("Download cancelled by user")
+                    with self._lock:
+                        job.phase = "merging"
+                        job.phase_step = 3
+                        job.status = "processing"
+                        job.progress = min(97.0, max(job.progress, 92.0))
+                        job.status_detail = msg
+                    self._emit(job, force=True)
+
+                _on_whisper_status(f"No native captions — transcribing with Whisper ({w_model})...")
+                w_lang = job.subtitle_lang if job.subtitle_lang and job.subtitle_lang != "auto" else "en"
+                tr_res = extract_reel_transcript(
+                    job.url,
+                    cookies_browser=job.cookies_browser,
+                    cookies_file=job.cookies_file,
+                    fb_cookies_file=fb_cookies_file,
+                    use_whisper=True,
+                    model_name=w_model,
+                    language=w_lang,
+                    cpu_mode=w_cpu,
+                    keep_audio=bool(st_now.get("keep_whisper_audio", False)),
+                    audio_cache_dir=out_dir,
+                    on_status=_on_whisper_status,
                 )
+                if not tr_res.get("ok") or not str(tr_res.get("text") or "").strip():
+                    raise RuntimeError(
+                        tr_res.get("error")
+                        or f"No subtitles found and Whisper transcription failed for '{job.subtitle_lang}'."
+                    )
+
+                stem_base = safe_filename(real_title or "transcript", max_len=90)
+                id_suffix = f" [{safe_filename(str(vid_id), max_len=24)}]" if vid_id else ""
+                txt_dest = out_dir / f"{stem_base}{id_suffix}.txt"
+                srt_dest = out_dir / f"{stem_base}{id_suffix}.srt"
+                srt_body = str(tr_res.get("srt") or "").strip()
+                txt_body = str(tr_res.get("text") or "").strip()
+
+                if job.subtitle_mode in ("srt", "both") and srt_body:
+                    srt_dest.write_text(srt_body + "\n", encoding="utf-8")
+                if job.subtitle_mode in ("txt", "both") or not srt_body:
+                    txt_dest.write_text(txt_body + "\n", encoding="utf-8")
+                    final_sub_path = str(txt_dest)
+                else:
+                    final_sub_path = str(srt_dest)
+                captured_subs.append(final_sub_path)
 
         primary_path = final_media_path or final_sub_path
         if not primary_path or not os.path.isfile(primary_path):
@@ -861,6 +941,7 @@ class QueueManager:
         with self._lock:
             job.title = real_title
             job.duration_text = format_duration(real_duration) if real_duration else job.duration_text
+            job.aspect_ratio = resolved_ar
             job.phase = "done"
             job.phase_step = 4
             job.status = "done"
@@ -885,6 +966,7 @@ class QueueManager:
                 "subtitle_path": final_sub_path,
                 "size_text": size_label,
                 "duration_text": job.duration_text,
+                "aspect_ratio": resolved_ar,
                 "completed_at": datetime.now().isoformat(timespec="seconds"),
                 "sent_to_studio": None,
             }

@@ -38,8 +38,70 @@
     activeClipboard: null,
     playlistSelectionKeys: new Set(),
     instagramSession: { connected: false },
+    facebookSession: { connected: false },
     pendingIgRetry: null,
+    themeMode: document.documentElement.dataset.themeMode || "system",
+    gradientMode: document.documentElement.getAttribute("data-gradient") || "animated",
+    reelsPlatform: "facebook",
+    reelsProjects: [],
+    whisperStatus: null,
+    inspectorReelId: null,
+    reelsByPlatform: {
+      facebook: {
+        platform: "facebook",
+        projectId: "",
+        scanning: false,
+        pageName: "",
+        targetUrl: "",
+        totalViewsText: "0",
+        items: [],
+        selectedIds: new Set(),
+        renderedIds: new Set(),
+        sort: "views_desc",
+        exportRunning: false,
+        exportFilePath: "",
+        exportItems: new Map(),
+        filterQuery: "",
+        minViews: "",
+      },
+      instagram: {
+        platform: "instagram",
+        projectId: "",
+        scanning: false,
+        pageName: "",
+        targetUrl: "",
+        totalViewsText: "0",
+        items: [],
+        selectedIds: new Set(),
+        renderedIds: new Set(),
+        sort: "views_desc",
+        exportRunning: false,
+        exportFilePath: "",
+        exportItems: new Map(),
+        filterQuery: "",
+        minViews: "",
+      },
+    },
+    fbScan: {
+      scanning: false,
+      pageName: "",
+      targetUrl: "",
+      totalViewsText: "0",
+      items: [],
+      selectedIds: new Set(),
+      renderedIds: new Set(),
+      sort: "views_desc",
+      exportRunning: false,
+      exportFilePath: "",
+    },
   };
+
+  const ALLOWED_THEMES = ["light", "dark", "system"];
+  const ALLOWED_GRADIENT_MODES = ["animated", "static", "off"];
+  const systemThemeQuery =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
 
   // Per-job presentation pacing state for smooth visual phase transitions
   const jobPresenters = new Map();
@@ -138,6 +200,13 @@
     }, durationMs);
   }
 
+  const TAB_TITLES = {
+    grab: "Downloader",
+    history: "History",
+    scanner: "Reels Hub",
+    settings: "Settings",
+  };
+
   function setActiveTab(tabName) {
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       const active = btn.dataset.tab === tabName;
@@ -146,6 +215,25 @@
     });
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("is-active", panel.id === `panel-${tabName}`);
+    });
+    const titleEl = el("workspace-page-title");
+    if (titleEl) {
+      titleEl.textContent = TAB_TITLES[tabName] || "Downloader";
+    }
+    const studioActive = tabName === "scanner" && !el("reels-studio-view")?.classList.contains("is-hidden");
+    document.querySelector(".main-area")?.classList.toggle("is-studio-mode", studioActive);
+    el("panel-scanner")?.classList.toggle("is-studio-active", studioActive);
+  }
+
+  function setSettingsSubTab(subName) {
+    const target = String(subName || "appearance").trim();
+    document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
+      const active = btn.dataset.settingsTab === target;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    document.querySelectorAll(".settings-subpanel").forEach((pane) => {
+      pane.classList.toggle("is-active", pane.id === `settings-pane-${target}`);
     });
   }
 
@@ -416,6 +504,20 @@
     pillText.textContent = `yt-dlp ${ytVer} | FFmpeg ${ffShort}`;
     el("engine-status-pill").title = `yt-dlp ${ytVer} | FFmpeg ${ffFull}`;
 
+    const sideDot = el("sidebar-engine-dot");
+    const sideText = el("sidebar-engine-text");
+    const sidePill = el("sidebar-engine-pill");
+    if (sideDot) {
+      sideDot.classList.toggle("is-ok", Boolean(env.all_ok));
+      sideDot.classList.toggle("is-warn", !env.all_ok);
+    }
+    if (sideText) {
+      sideText.textContent = env.all_ok ? "Ready" : "Check";
+    }
+    if (sidePill) {
+      sidePill.title = `yt-dlp ${ytVer} | FFmpeg ${ffFull}`;
+    }
+
     const envList = el("env-list");
     const rows = [
       {
@@ -466,6 +568,22 @@
     return state.settings?.cookies_browser || "none";
   }
 
+  function isAutoDownloadOnPaste() {
+    return state.settings?.auto_download_on_paste !== false;
+  }
+
+  function syncAutoDownloadToggle(enabled) {
+    const val = enabled !== false;
+    const topChk = el("chk-auto-download-paste");
+    const pill = el("auto-paste-pill");
+    const setChk = el("set-auto-download-paste");
+    const analyzeBtn = el("btn-analyze");
+    if (topChk) topChk.checked = val;
+    if (pill) pill.classList.toggle("is-checked", val);
+    if (setChk) setChk.checked = val;
+    if (analyzeBtn) analyzeBtn.classList.toggle("is-hidden", val);
+  }
+
   function renderSettings(settings) {
     state.settings = settings;
     if (!settings) return;
@@ -479,29 +597,58 @@
     const defaultFmt = settings.default_format || "video_1080";
     const cookiesBrowser = settings.cookies_browser || "none";
     const cookiesFile = settings.cookies_file || "";
+    applyThemeMode(settings.theme || state.themeMode || "system");
+    applyGradientMode(settings.gradient_mode || state.gradientMode || "animated");
 
     if (el("set-output-dir")) el("set-output-dir").value = outDir;
     if (el("set-default-format")) el("set-default-format").value = defaultFmt;
-    if (el("set-cookies")) el("set-cookies").value = cookiesBrowser;
-    if (el("set-cookies-file")) el("set-cookies-file").value = cookiesFile;
-    if (el("set-cookies-file-group")) {
-      el("set-cookies-file-group").classList.toggle(
-        "is-hidden",
-        cookiesBrowser !== "cookies_file" && !cookiesFile
-      );
-    }
+    if (el("set-cookies")) el("set-cookies").value = cookiesBrowser === "cookies_file" ? "none" : cookiesBrowser;
+    if (el("set-ig-cookies-file")) el("set-ig-cookies-file").value = settings.ig_cookies_file || "";
+    if (el("set-fb-cookies-file")) el("set-fb-cookies-file").value = settings.fb_cookies_file || "";
     if (el("quick-cookies-select")) el("quick-cookies-select").value = cookiesBrowser;
     if (el("btn-browse-cookies-quick")) {
       el("btn-browse-cookies-quick").classList.toggle("is-hidden", cookiesBrowser !== "cookies_file");
     }
     if (el("set-concurrent")) el("set-concurrent").value = String(settings.max_concurrent || 2);
     if (el("set-studio-root")) el("set-studio-root").value = settings.studio_root || "";
+    if (el("set-whisper-cpu")) el("set-whisper-cpu").value = settings.whisper_cpu_mode || "balanced";
+    if (el("set-whisper-model")) el("set-whisper-model").value = settings.whisper_model || "base";
+    if (el("tr-editor-model")) el("tr-editor-model").value = settings.whisper_model || "base";
+    if (el("set-keep-whisper-audio")) {
+      el("set-keep-whisper-audio").checked = Boolean(settings.keep_whisper_audio);
+    }
     if (el("set-clipboard-autodetect")) {
       el("set-clipboard-autodetect").checked = settings.clipboard_autodetect !== false;
     }
+    syncAutoDownloadToggle(settings.auto_download_on_paste !== false);
 
     if (state.activeClipboard && !el("clipboard-banner").classList.contains("is-hidden")) {
       renderClipboardBanner(state.activeClipboard);
+    }
+  }
+
+  function renderWhisperStatus(ws) {
+    state.whisperStatus = ws || null;
+    const statusEl = el("whisper-engine-status");
+    const cpuPill = el("whisper-cpu-pill");
+    const dlBtn = el("btn-download-whisper");
+    if (!ws) return;
+    const isCached = Boolean(ws.model_cached ?? ws.cached);
+    const threads = ws.threads ?? ws.threads_balanced ?? 4;
+    if (cpuPill) {
+      cpuPill.textContent = `${threads} / ${ws.cpu_count || 4} CPU threads (${ws.cpu_mode || state.settings?.whisper_cpu_mode || "balanced"})`;
+    }
+    if (statusEl) {
+      if (!ws.installed) {
+        statusEl.textContent = "faster-whisper is not installed. Click 'Repair packages' above.";
+      } else if (isCached) {
+        statusEl.textContent = `Model '${ws.model || "base"}' (${ws.size_hint || "145 MB"}) is cached offline & ready.`;
+      } else {
+        statusEl.textContent = `Model '${ws.model || "base"}' (${ws.size_hint || "145 MB"}) not downloaded yet. Click 'Download Whisper Model' to cache it.`;
+      }
+    }
+    if (dlBtn) {
+      dlBtn.textContent = isCached ? `Model Ready (${ws.model || "base"})` : `Download Whisper (${ws.model || "base"})`;
     }
   }
 
@@ -513,19 +660,61 @@
     const sub = el("ig-status-sub");
     const btnConnect = el("btn-settings-connect-ig");
     const btnDisconnect = el("btn-settings-disconnect-ig");
+    const clearIgBtn = el("btn-set-clear-ig-cookies");
 
     if (dot) dot.classList.toggle("is-connected", Boolean(data.connected));
     if (badge) {
-      badge.textContent = data.connected ? "Connected" : "Not connected";
-      badge.className = data.connected ? "tag is-done" : "tag";
+      if (data.connected) {
+        badge.textContent = data.user_id ? `Active (UID ${data.user_id})` : "Connected";
+        badge.className = "tag is-done";
+      } else {
+        badge.textContent = "Not connected";
+        badge.className = "tag";
+      }
     }
     if (sub) {
       sub.textContent = data.connected
-        ? `Session active (${data.cookie_count || 0} cookies saved${data.updated_at ? `, ${data.updated_at}` : ""}). Public & login-gated Instagram reels use this automatically.`
-        : "Log in once inside the app to download any public, share, or login-gated reel automatically.";
+        ? `Instagram cookies active (${data.cookie_count || 0} cookies${data.updated_at ? `, ${data.updated_at}` : ""}). Reels Hub & Instagram links use this automatically.`
+        : "Log in once inside the app or select exported Instagram cookies.txt (no password needed).";
     }
     if (btnConnect) btnConnect.textContent = data.connected ? "Reconnect" : "Connect Instagram";
     if (btnDisconnect) btnDisconnect.classList.toggle("is-hidden", !data.connected);
+    if (clearIgBtn) clearIgBtn.classList.toggle("is-hidden", !(state.settings?.ig_cookies_file || "").trim());
+    const authPill = el("reels-auth-pill");
+    if (authPill && state.reelsPlatform === "instagram") {
+      authPill.textContent = data.connected ? "IG Session Active" : "IG Not Connected";
+      authPill.className = `tag reels-auth-pill ${data.connected ? "is-ok" : "is-warn"}`;
+    }
+  }
+
+  function renderFacebookSession(session) {
+    const data = session || { connected: false };
+    state.facebookSession = data;
+    const dot = el("fb-status-dot");
+    const badge = el("fb-status-badge");
+    const sub = el("fb-status-sub");
+    const clearBtn = el("btn-set-clear-fb-cookies");
+    const hasFile = Boolean((data.cookies_file || "").trim());
+
+    if (dot) dot.classList.toggle("is-connected", Boolean(data.connected));
+    if (badge) {
+      if (data.connected) {
+        badge.textContent = data.user_id ? `Active (UID ${data.user_id})` : "Active";
+        badge.className = "tag is-done";
+      } else if (hasFile) {
+        badge.textContent = `${data.cookie_count || 0} cookies`;
+        badge.className = "tag";
+      } else {
+        badge.textContent = "Not set";
+        badge.className = "tag";
+      }
+    }
+    if (sub) {
+      sub.textContent = data.connected
+        ? `Facebook cookies loaded (${data.cookie_count || 0} cookies${data.updated_at ? `, ${data.updated_at}` : ""}). Page Scanner & Facebook links will use this session automatically.`
+        : "Export cookies.txt from a secondary Facebook browser session to scan full Pages without typing a password.";
+    }
+    if (clearBtn) clearBtn.classList.toggle("is-hidden", !hasFile);
   }
 
   function showAnalyzerError(msg, { needsCookies = false, needsInstagramLogin = false } = {}) {
@@ -719,6 +908,45 @@
     });
   }
 
+  function classifyAspect(ratio) {
+    if (!ratio || !Number.isFinite(ratio) || ratio <= 0) return "landscape";
+    if (ratio < 0.72) return "portrait";
+    if (ratio < 0.92) return "portrait-45";
+    if (ratio <= 1.12) return "square";
+    if (ratio < 1.5) return "standard-43";
+    return "landscape";
+  }
+
+  function getAnalysisAspectRatio(data, selectedQualityId = "") {
+    if (!data) return null;
+    if (selectedQualityId && Array.isArray(data.qualities)) {
+      const q = data.qualities.find((item) => item.id === selectedQualityId);
+      if (q && q.width && q.height) return Number(q.width) / Number(q.height);
+    }
+    if (typeof data.aspect_ratio === "number" && data.aspect_ratio > 0) return data.aspect_ratio;
+    if (data.width && data.height) return Number(data.width) / Number(data.height);
+    return null;
+  }
+
+  function applyThumbWrapAspect(wrapEl, aspectRatio) {
+    if (!wrapEl) return;
+    wrapEl.dataset.aspect = classifyAspect(aspectRatio);
+  }
+
+  function attachAspectOnImageLoad(wrapEl, fallbackRatio) {
+    if (!wrapEl) return;
+    applyThumbWrapAspect(wrapEl, fallbackRatio);
+    const img = wrapEl.querySelector("img");
+    if (!img || fallbackRatio) return;
+    const sync = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        applyThumbWrapAspect(wrapEl, img.naturalWidth / img.naturalHeight);
+      }
+    };
+    if (img.complete) sync();
+    else img.addEventListener("load", sync, { once: true });
+  }
+
   function triggerEnterAnimation(node) {
     if (!node) return;
     node.classList.remove("card-enter");
@@ -794,10 +1022,18 @@
     triggerEnterAnimation(previewCard);
 
     const thumb = el("preview-thumb");
+    const knownAr = getAnalysisAspectRatio(data, pickPreferredQualityId(data.qualities || []));
+    previewCard.dataset.aspect = classifyAspect(knownAr);
     if (data.thumbnail) {
+      thumb.onload = () => {
+        if (!getAnalysisAspectRatio(state.analysis, el("quality-select")?.value) && thumb.naturalWidth > 0 && thumb.naturalHeight > 0) {
+          previewCard.dataset.aspect = classifyAspect(thumb.naturalWidth / thumb.naturalHeight);
+        }
+      };
       thumb.src = data.thumbnail;
       thumb.style.display = "block";
     } else {
+      thumb.onload = null;
       thumb.removeAttribute("src");
       thumb.style.display = "none";
     }
@@ -950,7 +1186,7 @@
       : thumbPlaceholderSvg();
 
     card.innerHTML = `
-      <div class="job-thumb-wrap">${thumbHtml}</div>
+      <div class="job-thumb-wrap" data-aspect="${classifyAspect(job.aspect_ratio)}">${thumbHtml}</div>
       <div class="job-info">
         <div class="job-title-row">
           <div class="job-title"></div>
@@ -975,6 +1211,7 @@
     `;
 
     card._thumbKey = job.thumbnail || "";
+    attachAspectOnImageLoad(card.querySelector(".job-thumb-wrap"), job.aspect_ratio || null);
     patchJobCardElement(card, job, { animateInitialFill: true });
     return card;
   }
@@ -985,14 +1222,17 @@
 
     // Thumbnail update only if changed
     const thumbKey = job.thumbnail || "";
+    const thumbWrap = card.querySelector(".job-thumb-wrap");
     if (card._thumbKey !== thumbKey) {
       card._thumbKey = thumbKey;
-      const thumbWrap = card.querySelector(".job-thumb-wrap");
       if (thumbWrap) {
         thumbWrap.innerHTML = thumbKey
           ? `<img class="job-thumb" src="${escapeHtml(thumbKey)}" alt="" />`
           : thumbPlaceholderSvg();
+        attachAspectOnImageLoad(thumbWrap, job.aspect_ratio || null);
       }
+    } else if (thumbWrap && job.aspect_ratio) {
+      applyThumbWrapAspect(thumbWrap, job.aspect_ratio);
     }
 
     // Title
@@ -1288,17 +1528,88 @@
     });
   }
 
+  function formatShortQuality(label, preset) {
+    const raw = (label || preset || "").trim();
+    const low = raw.toLowerCase();
+    if (low.includes("2160") || low.includes("4k")) return "4K";
+    if (low.includes("1440") || low.includes("2k")) return "2K";
+    if (low.includes("1080")) return "1080p";
+    if (low.includes("720")) return "720p";
+    if (low.includes("480")) return "480p";
+    if (low.includes("360")) return "360p";
+    if (low.includes("mp3")) return "Audio MP3";
+    if (low.includes("m4a")) return "Audio M4A";
+    if (low.includes("wav")) return "Audio WAV";
+    if (low.includes("best")) return "Best MP4";
+    if (low.includes("sub")) return "Transcript";
+    return raw.replace(/\s*MP4$/i, "") || "MP4";
+  }
+
+  function formatPrettyDate(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) {
+      return String(isoStr).replace("T", " ").slice(0, 10);
+    }
+    try {
+      return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    } catch (_) {
+      return String(isoStr).replace("T", " ").slice(0, 10);
+    }
+  }
+
+  function closeAllRowMenus() {
+    document.querySelectorAll(".row-menu").forEach((m) => m.classList.add("is-hidden"));
+    document.querySelectorAll(".has-open-menu").forEach((c) => c.classList.remove("has-open-menu"));
+  }
+
+  function isReelsProfileOrPageUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || "").trim());
+      const host = (u.hostname || "").toLowerCase();
+      const segs = (u.pathname || "/").split("/").filter(Boolean);
+      if (host.includes("instagram.com") || host.includes("instagr.am")) {
+        if (segs.length === 0) return false;
+        const first = segs[0].toLowerCase();
+        if (["reel", "p", "tv", "share", "stories", "explore", "accounts"].includes(first)) {
+          return false;
+        }
+        return segs.length === 1 || (segs.length >= 2 && segs[1].toLowerCase() === "reels");
+      }
+      if (host.includes("facebook.com")) {
+        if (segs.length === 0) return false;
+        const lowerPath = u.pathname.toLowerCase();
+        if (
+          lowerPath.includes("/reel/") ||
+          lowerPath.includes("/watch") ||
+          lowerPath.includes("/videos/") ||
+          lowerPath.includes("/share/") ||
+          u.searchParams.has("v")
+        ) {
+          return false;
+        }
+        return segs.some((s) => s.toLowerCase() === "reels");
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function openUrlInReelsHub(targetUrl) {
+    const plat = String(targetUrl || "").toLowerCase().includes("instagram.com") ? "instagram" : "facebook";
+    setActiveTab("scanner");
+    const segBtn = document.querySelector(`#reels-platform-segmented .reels-plat-btn[data-platform="${plat}"]`);
+    segBtn?.click();
+    const inp = el("fb-page-url-input");
+    if (inp) {
+      inp.value = targetUrl;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    el("btn-fb-scan")?.click();
+  }
+
   function renderHistoryPlatformFilters() {
     const container = el("history-platform-filters");
     if (!container) return;
-
-    const counts = { All: state.history.length, YouTube: 0, Instagram: 0, TikTok: 0, Facebook: 0 };
-    state.history.forEach((item) => {
-      const p = item.platform || "Web";
-      if (Object.prototype.hasOwnProperty.call(counts, p)) {
-        counts[p] += 1;
-      }
-    });
 
     const platforms = ["All", "YouTube", "Instagram", "TikTok", "Facebook"];
     container.innerHTML = platforms
@@ -1307,7 +1618,6 @@
         return `
         <button class="filter-pill ${active}" type="button" data-platform-filter="${escapeHtml(p)}" role="tab" aria-selected="${state.historyPlatform === p}">
           <span>${escapeHtml(p)}</span>
-          <span class="filter-pill-count tabular">${counts[p]}</span>
         </button>`;
       })
       .join("");
@@ -1315,7 +1625,7 @@
 
   function renderHistory() {
     renderHistoryPlatformFilters();
-    const query = (el("history-search").value || "").trim().toLowerCase();
+    const query = (el("history-search")?.value || "").trim().toLowerCase();
     const activePlatform = state.historyPlatform || "All";
 
     const items = state.history.filter((item) => {
@@ -1329,8 +1639,12 @@
       );
     });
 
-    el("history-count").textContent = String(state.history.length);
-    el("history-panel-count").textContent = String(state.history.length);
+    const totalCount = state.history.length;
+    if (el("history-count")) el("history-count").textContent = String(totalCount);
+    if (el("history-panel-count")) el("history-panel-count").textContent = String(totalCount);
+    if (el("sidebar-history-summary")) {
+      el("sidebar-history-summary").textContent = `${totalCount} ${totalCount === 1 ? "item" : "items"}`;
+    }
 
     const list = el("history-list");
     const empty = el("history-empty");
@@ -1348,7 +1662,7 @@
         }
       } else {
         if (emptyTitle) emptyTitle.textContent = "No completed downloads yet";
-        if (emptySub) emptySub.textContent = "Finished videos, audio tracks, and transcripts appear here with direct AIPY Studio export";
+        if (emptySub) emptySub.textContent = "Finished videos, audio tracks, and transcripts appear here";
       }
       empty.classList.remove("is-hidden");
       return;
@@ -1361,46 +1675,65 @@
           ? `<img class="job-thumb" src="${escapeHtml(item.thumbnail)}" alt="" />`
           : thumbPlaceholderSvg();
 
-        const studioTag = item.sent_to_studio
+        const hasTranscript = Boolean(item.subtitle_path);
+        const transcriptBadge = hasTranscript
+          ? `<span class="tag is-history">Transcript</span>`
+          : "";
+        const studioBadge = item.sent_to_studio
           ? `<span class="tag is-studio">Studio: ${escapeHtml(item.sent_to_studio.project_name)}</span>`
           : "";
+        const missingFile = item.file_exists === false;
+        const missingBadge = missingFile
+          ? `<span class="tag is-missing" title="File was moved or deleted from disk">File moved</span>`
+          : "";
 
-        const durationTag =
-          item.duration_text && item.duration_text !== "--:--"
-            ? `<span class="tag tabular">${escapeHtml(item.duration_text)}</span>`
-            : "";
-
-        const { filename, folder } = formatCompactPath(item.file_path);
-        const completedStamp = (item.completed_at || "").replace("T", " ").slice(0, 16);
+        const qualityLabel = formatShortQuality(item.format_label, item.format_preset);
+        const sizeLabel = item.size_text && item.size_text !== "--" ? item.size_text : "";
+        const dateLabel = formatPrettyDate(item.completed_at);
+        const metaParts = [qualityLabel, sizeLabel, dateLabel].filter(Boolean);
 
         return `
-        <div class="surface job-card">
-          <div class="job-thumb-wrap">${thumbHtml}</div>
-          <div class="job-info">
-            <div class="job-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-            <div class="job-tags">
-              <span class="tag">${escapeHtml(item.platform)}</span>
-              <span class="tag">${escapeHtml(item.format_label || item.format_preset)}</span>
-              <span class="tag tabular">${escapeHtml(item.size_text || "--")}</span>
-              ${durationTag}
-              ${studioTag}
+        <div class="surface history-card">
+          <div class="job-thumb-wrap" data-aspect="${classifyAspect(item.aspect_ratio)}">${thumbHtml}</div>
+          <div class="history-card-body">
+            <div class="history-title-line">
+              <div class="job-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+              ${transcriptBadge}
+              ${studioBadge}
+              ${missingBadge}
             </div>
-            <div class="history-meta-line" title="${escapeHtml(item.file_path || "")}">
-              <span class="history-filename">${escapeHtml(filename || item.title)}</span>
-              ${folder ? `<span class="history-folder">&bull; ${escapeHtml(folder)}</span>` : ""}
-              ${completedStamp ? `<span class="history-folder tabular">&bull; ${escapeHtml(completedStamp)}</span>` : ""}
+            <div class="history-meta-row">
+              <span class="history-platform-chip">${escapeHtml(item.platform || "Web")}</span>
+              <span class="history-inline-meta tabular">${escapeHtml(metaParts.join("  •  "))}</span>
             </div>
           </div>
           <div class="job-actions">
-            <button class="btn btn-secondary btn-sm" data-h-action="open-file" data-path="${escapeHtml(item.file_path)}" type="button">Open</button>
-            <button class="btn btn-secondary btn-sm" data-h-action="open-folder" data-path="${escapeHtml(item.file_path)}" type="button">Folder</button>
-            <button class="btn btn-secondary btn-sm" data-h-action="send-studio" data-path="${escapeHtml(item.file_path)}" data-id="${escapeHtml(item.id)}" type="button">Send to Studio</button>
-            <button class="btn btn-ghost btn-sm" data-h-action="redownload" data-id="${escapeHtml(item.id)}" type="button">Re-queue</button>
-            <button class="btn btn-danger-ghost btn-sm" data-h-action="delete" data-id="${escapeHtml(item.id)}" type="button">Delete</button>
+            <button class="btn btn-secondary btn-sm" data-h-action="open-file" data-path="${escapeHtml(item.file_path)}" type="button" ${missingFile ? 'disabled title="File was moved or deleted — use ... > Re-queue"' : ""}>Open</button>
+            <button class="btn btn-secondary btn-sm" data-h-action="open-folder" data-path="${escapeHtml(item.file_path)}" type="button">Open folder</button>
+            <div class="row-menu-wrap">
+              <button class="btn btn-secondary btn-sm btn-icon-only" data-h-action="toggle-menu" type="button" title="More options" aria-label="More options">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.6" />
+                  <circle cx="12" cy="12" r="1.6" />
+                  <circle cx="19" cy="12" r="1.6" />
+                </svg>
+              </button>
+              <div class="row-menu is-hidden">
+                <button class="row-menu-item" data-h-action="send-studio" data-path="${escapeHtml(item.file_path)}" data-id="${escapeHtml(item.id)}" type="button">Send to Studio</button>
+                <button class="row-menu-item" data-h-action="copy-url" data-id="${escapeHtml(item.id)}" type="button">Copy link</button>
+                <button class="row-menu-item" data-h-action="redownload" data-id="${escapeHtml(item.id)}" type="button">Re-queue</button>
+                <button class="row-menu-item is-danger" data-h-action="delete" data-id="${escapeHtml(item.id)}" type="button">Delete</button>
+              </div>
+            </div>
           </div>
         </div>`;
       })
       .join("");
+
+    list.querySelectorAll(".job-thumb-wrap").forEach((wrap, idx) => {
+      const item = items[idx];
+      attachAspectOnImageLoad(wrap, item?.aspect_ratio || null);
+    });
   }
 
   window.__onJobUpdate = function (job) {
@@ -1463,7 +1796,10 @@
     }
   }
 
-  async function runAnalyze() {
+  async function runAnalyze(options = {}) {
+    const shouldAutoDownload = Boolean(
+      options && typeof options === "object" && "autoDownload" in options && options.autoDownload
+    );
     const url = el("url-input").value.trim();
     if (!url) {
       showAnalyzerError("Paste a video or playlist URL first");
@@ -1472,7 +1808,7 @@
     const btn = el("btn-analyze");
     const cookies = getDefaultCookies();
     btn.disabled = true;
-    btn.querySelector("span").textContent = "Analyzing";
+    btn.setAttribute("aria-busy", "true");
     showAnalyzerError("");
     setSkeletonVisible(true);
 
@@ -1501,12 +1837,23 @@
           })
           .catch(() => {});
       }
+
+      if (shouldAutoDownload) {
+        if (res.is_playlist) {
+          showToast("Playlist preview ready — select videos to download", "info");
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 160));
+          if (state.analysis && state.analysis.url === res.url && !el("btn-download").disabled) {
+            await enqueueFromPreview(false, { scrollToQueue: true, buttonEl: el("btn-download") });
+          }
+        }
+      }
     } catch (err) {
       setSkeletonVisible(false);
       showAnalyzerError(String(err));
     } finally {
       btn.disabled = false;
-      btn.querySelector("span").textContent = "Analyze";
+      btn.removeAttribute("aria-busy");
     }
   }
 
@@ -1534,6 +1881,7 @@
         platform: data.platform,
         thumbnail: data.thumbnail,
         duration_text: data.duration_text,
+        aspect_ratio: getAnalysisAspectRatio(data, el("quality-select").value),
         format_preset: subsOnly ? "subs_only" : el("quality-select").value,
         cookies_browser: getDefaultCookies(),
         trim_start: fromVal,
@@ -1603,8 +1951,14 @@
   }
 
   function syncUrlClearButton() {
-    const hasVal = Boolean((el("url-input")?.value || "").trim());
+    const rawVal = (el("url-input")?.value || "").trim();
+    const hasVal = Boolean(rawVal);
     el("btn-clear-url")?.classList.toggle("is-hidden", !hasVal);
+    el("btn-paste-url")?.classList.toggle("is-hidden", hasVal);
+    const detected = hasVal ? detectPlatformLabel(rawVal) : "";
+    document.querySelectorAll("#url-platform-indicators .plat-ind").forEach((node) => {
+      node.classList.toggle("is-active", Boolean(detected) && node.dataset.plat === detected);
+    });
   }
 
   /* Clipboard Auto-Detect Banner */
@@ -1629,46 +1983,59 @@
     const defLabel = PRESET_LABELS[defFmt] || defFmt;
 
     if (urls.length === 1) {
-      badge.textContent = `${detectPlatformLabel(urls[0])} clipboard`;
+      const isProfileLink = isReelsProfileOrPageUrl(urls[0]);
+      badge.textContent = `${detectPlatformLabel(urls[0])} ${isProfileLink ? "profile" : "clipboard"}`;
       urlText.textContent = urls[0];
       urlText.title = urls[0];
-      actionsEl.innerHTML = `
-        <button class="btn btn-primary btn-sm" id="btn-clip-analyze" type="button">Analyze</button>
-        <button class="btn btn-secondary btn-sm" id="btn-clip-download" type="button">Download (${escapeHtml(defLabel)})</button>
-        <button class="btn btn-ghost btn-sm" id="btn-clip-dismiss" type="button">Dismiss</button>
-      `;
-
-      el("btn-clip-analyze").addEventListener("click", () => {
-        const targetUrl = urls[0];
-        hideClipboardBanner({ remember: true });
-        el("url-input").value = targetUrl;
-        syncUrlClearButton();
-        runAnalyze();
-      });
-
-      el("btn-clip-download").addEventListener("click", async () => {
-        const targetUrl = urls[0];
-        const dlBtn = el("btn-clip-download");
-        dlBtn.disabled = true;
-        try {
-          const res = await api().enqueue_download({
-            url: targetUrl,
-            format_preset: getDefaultFormat(),
-            cookies_browser: getDefaultCookies(),
-            subtitle_mode: "none",
-          });
-          if (!res || !res.ok) {
-            showToast(res?.error || "Could not queue clipboard link", "error");
-            return;
-          }
+      if (isProfileLink) {
+        actionsEl.innerHTML = `
+          <button class="btn btn-primary btn-sm" id="btn-clip-reels-hub" type="button">Scan in Reels Hub</button>
+          <button class="btn btn-ghost btn-sm" id="btn-clip-dismiss" type="button">Dismiss</button>
+        `;
+        el("btn-clip-reels-hub").addEventListener("click", () => {
+          const targetUrl = urls[0];
           hideClipboardBanner({ remember: true });
-          ingestJobSnapshot(res.job, { prependIfMissing: true, ignoreIfAlreadyTracked: true });
-          scrollAndFlashJobCard(res.job.job_id);
-          showToast(`Download started (${defLabel})`, "ok");
-        } finally {
-          dlBtn.disabled = false;
-        }
-      });
+          openUrlInReelsHub(targetUrl);
+        });
+      } else {
+        actionsEl.innerHTML = `
+          <button class="btn btn-primary btn-sm" id="btn-clip-analyze" type="button">Analyze</button>
+          <button class="btn btn-secondary btn-sm" id="btn-clip-download" type="button">Download (${escapeHtml(defLabel)})</button>
+          <button class="btn btn-ghost btn-sm" id="btn-clip-dismiss" type="button">Dismiss</button>
+        `;
+
+        el("btn-clip-analyze").addEventListener("click", () => {
+          const targetUrl = urls[0];
+          hideClipboardBanner({ remember: true });
+          el("url-input").value = targetUrl;
+          syncUrlClearButton();
+          runAnalyze();
+        });
+
+        el("btn-clip-download").addEventListener("click", async () => {
+          const targetUrl = urls[0];
+          const dlBtn = el("btn-clip-download");
+          dlBtn.disabled = true;
+          try {
+            const res = await api().enqueue_download({
+              url: targetUrl,
+              format_preset: getDefaultFormat(),
+              cookies_browser: getDefaultCookies(),
+              subtitle_mode: "none",
+            });
+            if (!res || !res.ok) {
+              showToast(res?.error || "Could not queue clipboard link", "error");
+              return;
+            }
+            hideClipboardBanner({ remember: true });
+            ingestJobSnapshot(res.job, { prependIfMissing: true, ignoreIfAlreadyTracked: true });
+            scrollAndFlashJobCard(res.job.job_id);
+            showToast(`Download started (${defLabel})`, "ok");
+          } finally {
+            dlBtn.disabled = false;
+          }
+        });
+      }
     } else {
       badge.textContent = `${urls.length} clipboard links`;
       urlText.textContent = `${urls[0]} (+${urls.length - 1} more)`;
@@ -2032,7 +2399,7 @@
       }
       el("url-input").value = urls[0];
       syncUrlClearButton();
-      runAnalyze();
+      runAnalyze({ autoDownload: isAutoDownloadOnPaste() });
     });
   }
 
@@ -2043,14 +2410,177 @@
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
 
+  function normalizeThemeMode(mode) {
+    const val = String(mode || "").trim().toLowerCase();
+    return ALLOWED_THEMES.includes(val) ? val : "system";
+  }
+
+  function normalizeGradientMode(mode) {
+    const val = String(mode || "").trim().toLowerCase();
+    return ALLOWED_GRADIENT_MODES.includes(val) ? val : "animated";
+  }
+
+  function resolveEffectiveTheme(mode) {
+    const normalized = normalizeThemeMode(mode);
+    if (normalized === "dark") return "dark";
+    if (normalized === "light") return "light";
+    return systemThemeQuery && systemThemeQuery.matches ? "dark" : "light";
+  }
+
+  function syncSegmentedRadioUi(containerId, attrName, value) {
+    const container = el(containerId);
+    if (!container) return;
+    container.querySelectorAll(`[${attrName}]`).forEach((btn) => {
+      const active = btn.getAttribute(attrName) === value;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+      btn.setAttribute("tabindex", active ? "0" : "-1");
+    });
+  }
+
+  async function persistQuickSetting(key, value) {
+    if (state.settings) {
+      state.settings[key] = value;
+    }
+    try {
+      const bridge = api();
+      if (bridge && typeof bridge.save_setting === "function") {
+        const res = await bridge.save_setting(key, value);
+        if (res?.settings) state.settings = res.settings;
+      } else if (bridge && typeof bridge.update_settings === "function") {
+        const res = await bridge.update_settings({ [key]: value });
+        if (res?.settings) state.settings = res.settings;
+      }
+    } catch (_) {}
+  }
+
+  function applyThemeMode(mode) {
+    const normalized = normalizeThemeMode(mode);
+    const effective = resolveEffectiveTheme(normalized);
+    state.themeMode = normalized;
+    document.documentElement.setAttribute("data-theme", effective);
+    document.documentElement.dataset.themeMode = normalized;
+    document.documentElement.style.colorScheme = effective;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("aipy_theme", normalized);
+      }
+    } catch (_) {}
+    syncSegmentedRadioUi("theme-segmented", "data-theme-option", normalized);
+  }
+
+  function applyGradientMode(mode) {
+    const normalized = normalizeGradientMode(mode);
+    state.gradientMode = normalized;
+    document.documentElement.setAttribute("data-gradient", normalized);
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("aipy_gradient_mode", normalized);
+      }
+    } catch (_) {}
+    syncSegmentedRadioUi("gradient-segmented", "data-gradient-option", normalized);
+  }
+
+  async function setThemeMode(mode, { persist = true } = {}) {
+    const normalized = normalizeThemeMode(mode);
+    applyThemeMode(normalized);
+    if (persist) {
+      await persistQuickSetting("theme", normalized);
+    }
+  }
+
+  async function setGradientMode(mode, { persist = true } = {}) {
+    const normalized = normalizeGradientMode(mode);
+    applyGradientMode(normalized);
+    if (persist) {
+      await persistQuickSetting("gradient_mode", normalized);
+    }
+  }
+
+  function bindSegmentedRadioGroup(containerId, attrName, getCurrent, onSelect) {
+    const segmented = el(containerId);
+    if (!segmented) return;
+
+    segmented.addEventListener("click", (e) => {
+      const btn = e.target.closest(`[${attrName}]`);
+      if (!btn) return;
+      onSelect(btn.getAttribute(attrName));
+    });
+
+    segmented.addEventListener("keydown", (e) => {
+      const buttons = Array.from(segmented.querySelectorAll(`[${attrName}]`));
+      if (buttons.length === 0) return;
+      const curVal = getCurrent();
+      const currentIdx = Math.max(
+        0,
+        buttons.findIndex((b) => b === document.activeElement || b.getAttribute(attrName) === curVal)
+      );
+      let nextIdx = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        nextIdx = (currentIdx + 1) % buttons.length;
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        nextIdx = (currentIdx - 1 + buttons.length) % buttons.length;
+      } else if (e.key === "Home") {
+        nextIdx = 0;
+      } else if (e.key === "End") {
+        nextIdx = buttons.length - 1;
+      } else if (e.key === "Enter" || e.key === " ") {
+        const focusedBtn = document.activeElement?.closest?.(`[${attrName}]`);
+        if (focusedBtn) {
+          e.preventDefault();
+          onSelect(focusedBtn.getAttribute(attrName));
+        }
+        return;
+      } else {
+        return;
+      }
+      e.preventDefault();
+      const targetBtn = buttons[nextIdx];
+      targetBtn.focus();
+      onSelect(targetBtn.getAttribute(attrName));
+    });
+  }
+
+  function bindThemeControls() {
+    applyThemeMode(state.themeMode);
+    applyGradientMode(state.gradientMode);
+
+    if (systemThemeQuery) {
+      const handleSystemChange = () => {
+        if (state.themeMode === "system") {
+          applyThemeMode("system");
+        }
+      };
+      if (typeof systemThemeQuery.addEventListener === "function") {
+        systemThemeQuery.addEventListener("change", handleSystemChange);
+      } else if (typeof systemThemeQuery.addListener === "function") {
+        systemThemeQuery.addListener(handleSystemChange);
+      }
+    }
+
+    bindSegmentedRadioGroup(
+      "theme-segmented",
+      "data-theme-option",
+      () => state.themeMode,
+      (val) => setThemeMode(val, { persist: true })
+    );
+    bindSegmentedRadioGroup(
+      "gradient-segmented",
+      "data-gradient-option",
+      () => state.gradientMode,
+      (val) => setGradientMode(val, { persist: true })
+    );
+  }
+
   function bindEvents() {
+    bindThemeControls();
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
     });
 
     setupDragAndDrop(el("analyzer-dropzone"));
 
-    el("btn-analyze").addEventListener("click", runAnalyze);
+    el("btn-analyze").addEventListener("click", () => runAnalyze());
     el("url-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) runAnalyze();
     });
@@ -2061,7 +2591,38 @@
       if (urls.length >= 2) {
         e.preventDefault();
         openBulkModal(urls.join("\n"));
+        return;
       }
+      if (urls.length === 1) {
+        e.preventDefault();
+        hideClipboardBanner({ remember: true });
+        if (isReelsProfileOrPageUrl(urls[0])) {
+          openUrlInReelsHub(urls[0]);
+          return;
+        }
+        el("url-input").value = urls[0];
+        syncUrlClearButton();
+        showAnalyzerError("");
+        if (isAutoDownloadOnPaste()) {
+          runAnalyze({ autoDownload: true });
+        }
+      }
+    });
+
+    el("chk-auto-download-paste")?.addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      syncAutoDownloadToggle(enabled);
+      if (state.settings) {
+        state.settings.auto_download_on_paste = enabled;
+      }
+      try {
+        const res = await api().update_settings({ auto_download_on_paste: enabled });
+        if (res?.settings) renderSettings(res.settings);
+      } catch (_) {}
+      showToast(
+        enabled ? "Auto preview & download on paste ON" : "Auto preview & download on paste OFF",
+        enabled ? "ok" : "info"
+      );
     });
 
     el("btn-clear-url").addEventListener("click", () => {
@@ -2095,11 +2656,16 @@
           openBulkModal(urls.join("\n"));
           return;
         }
-        el("url-input").value = urls[0] || text.trim();
+        const singleUrl = urls[0] || text.trim();
+        el("url-input").value = singleUrl;
         syncUrlClearButton();
         showAnalyzerError("");
+        hideClipboardBanner({ remember: true });
         flashButtonConfirmed(btn, "Pasted", 900);
         el("url-input").focus();
+        if (urls.length === 1 && isAutoDownloadOnPaste()) {
+          runAnalyze({ autoDownload: true });
+        }
       } else {
         showToast("Clipboard is empty or blocked; press Ctrl+V inside the link box", "error");
       }
@@ -2111,9 +2677,31 @@
     el("bulk-urls-input").addEventListener("input", updateBulkCount);
     el("btn-bulk-queue-all").addEventListener("click", submitBulkQueue);
 
-    el("btn-shortcuts-open").addEventListener("click", toggleShortcutsModal);
-    el("btn-close-shortcuts-modal").addEventListener("click", closeShortcutsModal);
-    el("btn-done-shortcuts-modal").addEventListener("click", closeShortcutsModal);
+    el("btn-shortcuts-open")?.addEventListener("click", toggleShortcutsModal);
+    el("btn-close-shortcuts-modal")?.addEventListener("click", closeShortcutsModal);
+    el("btn-done-shortcuts-modal")?.addEventListener("click", closeShortcutsModal);
+
+    document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setSettingsSubTab(btn.dataset.settingsTab || "appearance");
+      });
+    });
+
+    const settingsSubnav = document.querySelector(".settings-subnav");
+    settingsSubnav?.addEventListener("keydown", (e) => {
+      const btns = Array.from(settingsSubnav.querySelectorAll(".settings-nav-btn"));
+      if (btns.length === 0) return;
+      const curIdx = Math.max(0, btns.indexOf(document.activeElement));
+      let nextIdx = -1;
+      if (e.key === "ArrowDown" || e.key === "ArrowRight") nextIdx = (curIdx + 1) % btns.length;
+      else if (e.key === "ArrowUp" || e.key === "ArrowLeft") nextIdx = (curIdx - 1 + btns.length) % btns.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = btns.length - 1;
+      else return;
+      e.preventDefault();
+      btns[nextIdx].focus();
+      setSettingsSubTab(btns[nextIdx].dataset.settingsTab || "appearance");
+    });
 
     // Custom frameless window controls & titlebar double-click
     el("btn-win-minimize")?.addEventListener("click", () => api()?.minimize_window?.());
@@ -2138,10 +2726,10 @@
     });
 
     el("btn-quick-queue")?.addEventListener("click", quickQueueUrl);
-    el("btn-download").addEventListener("click", () =>
+    el("btn-download")?.addEventListener("click", () =>
       enqueueFromPreview(false, { scrollToQueue: true, buttonEl: el("btn-download") })
     );
-    el("btn-add-queue").addEventListener("click", () =>
+    el("btn-add-queue")?.addEventListener("click", () =>
       enqueueFromPreview(false, { scrollToQueue: false, buttonEl: el("btn-add-queue") })
     );
     el("btn-subs-only").addEventListener("click", () =>
@@ -2328,24 +2916,47 @@
       state.historyPlatform = btn.dataset.platformFilter || "All";
       renderHistory();
     });
-    el("btn-history-open-folder").addEventListener("click", () => api().open_folder(""));
-    el("btn-clear-history").addEventListener("click", async () => {
+    el("btn-history-menu")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = el("history-top-menu");
+      if (!menu) return;
+      const wasHidden = menu.classList.contains("is-hidden");
+      closeAllRowMenus();
+      if (wasHidden) {
+        menu.classList.remove("is-hidden");
+        menu.closest(".history-top-bar")?.classList.add("has-open-menu");
+      }
+    });
+
+    el("btn-history-open-folder")?.addEventListener("click", () => {
+      closeAllRowMenus();
+      api().open_folder("");
+    });
+
+    el("btn-clear-history")?.addEventListener("click", async () => {
       const btn = el("btn-clear-history");
       if (!state.confirmClearHistory) {
         state.confirmClearHistory = true;
         btn.textContent = "Confirm clear";
         setTimeout(() => {
           state.confirmClearHistory = false;
-          btn.textContent = "Clear history";
+          if (btn) btn.textContent = "Clear history";
         }, 3000);
         return;
       }
       state.confirmClearHistory = false;
       btn.textContent = "Clear history";
+      closeAllRowMenus();
       const res = await api().clear_history();
       state.history = res?.history || [];
       renderHistory();
       refreshPlaylistHistoryBadges();
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".row-menu-wrap")) {
+        closeAllRowMenus();
+      }
     });
 
     el("history-list").addEventListener("click", async (e) => {
@@ -2355,6 +2966,21 @@
       const id = btn.dataset.id;
       const path = btn.dataset.path;
 
+      if (action === "toggle-menu") {
+        e.stopPropagation();
+        const menu = btn.closest(".row-menu-wrap")?.querySelector(".row-menu");
+        if (!menu) return;
+        const wasHidden = menu.classList.contains("is-hidden");
+        closeAllRowMenus();
+        if (wasHidden) {
+          menu.classList.remove("is-hidden");
+          btn.closest(".history-card, .job-card")?.classList.add("has-open-menu");
+        }
+        return;
+      }
+
+      closeAllRowMenus();
+
       if (action === "open-file") {
         const res = await api().open_file(path);
         if (!res?.ok) showToast(res?.error || "Cannot open file", "error");
@@ -2363,6 +2989,12 @@
         if (!res?.ok) showToast(res?.error || "Cannot open folder", "error");
       } else if (action === "send-studio") {
         await openStudioModal(path, id);
+      } else if (action === "copy-url") {
+        const item = state.history.find((h) => h.id === id);
+        if (item?.url && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(item.url);
+          showToast("Source link copied", "ok");
+        }
       } else if (action === "delete") {
         const res = await api().delete_history_item(id);
         state.history = res?.history || [];
@@ -2377,6 +3009,7 @@
           platform: item.platform,
           thumbnail: item.thumbnail,
           duration_text: item.duration_text,
+          aspect_ratio: item.aspect_ratio || null,
           format_preset: item.format_preset || getDefaultFormat(),
           cookies_browser: state.settings?.cookies_browser || "none",
           subtitle_mode: "none",
@@ -2407,8 +3040,125 @@
     });
 
     el("btn-settings-open-folder")?.addEventListener("click", () => api().open_folder(""));
-    el("btn-open-save-dir").addEventListener("click", () => api().open_folder(""));
+    el("btn-open-save-dir")?.addEventListener("click", () => api().open_folder(""));
     el("btn-settings-update-ytdlp").addEventListener("click", (e) => runUpdateYtdlp(e.currentTarget));
+
+    let pendingAppUpdate = null;
+
+    const applyUpdateCheckResult = (res, { showUpToDateToast = false } = {}) => {
+      const statusEl = el("app-update-status");
+      const installBtn = el("btn-install-app-update");
+      const banner = el("app-update-banner");
+      const bannerText = el("update-banner-text");
+      const bannerNow = el("btn-banner-update-now");
+
+      if (res?.current_version && el("app-version-pill")) {
+        el("app-version-pill").textContent = `v${res.current_version}`;
+      }
+
+      if (res?.ok && res.update_available && res.download_url) {
+        pendingAppUpdate = res;
+        const msg = `New version v${res.latest_version} is available!`;
+        if (statusEl) statusEl.textContent = msg;
+        if (installBtn) {
+          installBtn.classList.remove("is-hidden");
+          installBtn.textContent = `Update to v${res.latest_version}`;
+          installBtn.disabled = false;
+        }
+        if (bannerText) bannerText.textContent = msg;
+        if (bannerNow) {
+          bannerNow.disabled = false;
+          bannerNow.textContent = "Update Now";
+        }
+        banner?.classList.remove("is-hidden");
+      } else {
+        pendingAppUpdate = null;
+        const msg = res?.message || res?.error || "You are running the latest version.";
+        if (statusEl) statusEl.textContent = msg;
+        installBtn?.classList.add("is-hidden");
+        banner?.classList.add("is-hidden");
+        if (showUpToDateToast) {
+          showToast(msg, res?.ok ? "ok" : "error");
+        }
+      }
+    };
+
+    const runAppUpdateCheck = async ({ silent = false } = {}) => {
+      if (!api()?.check_app_update) return;
+      const btn = el("btn-check-app-update");
+      if (btn && !silent) {
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+      }
+      try {
+        const res = await api().check_app_update();
+        applyUpdateCheckResult(res, { showUpToDateToast: !silent });
+      } catch (_) {
+        if (!silent) showToast("Could not check for updates", "error");
+      } finally {
+        if (btn && !silent) {
+          btn.disabled = false;
+          btn.textContent = "Check for updates";
+        }
+      }
+    };
+
+    const triggerInstallAppUpdate = async () => {
+      if (!pendingAppUpdate?.download_url || !api()?.start_app_update) return;
+      const installBtn = el("btn-install-app-update");
+      const bannerNow = el("btn-banner-update-now");
+      if (installBtn) {
+        installBtn.disabled = true;
+        installBtn.textContent = "Downloading...";
+      }
+      if (bannerNow) {
+        bannerNow.disabled = true;
+        bannerNow.textContent = "Downloading...";
+      }
+      const res = await api().start_app_update(
+        pendingAppUpdate.download_url,
+        pendingAppUpdate.sha256_url || ""
+      );
+      if (!res?.ok) {
+        showToast(res?.error || "Could not start update", "error");
+        if (installBtn) {
+          installBtn.disabled = false;
+          installBtn.textContent = "Update Now";
+        }
+        if (bannerNow) {
+          bannerNow.disabled = false;
+          bannerNow.textContent = "Update Now";
+        }
+      }
+    };
+
+    window.__onAppUpdateProgress = (payload) => {
+      if (!payload) return;
+      const msg = payload.message || payload.error || "Updating...";
+      if (el("app-update-status")) el("app-update-status").textContent = msg;
+      if (el("update-banner-text")) el("update-banner-text").textContent = msg;
+      if (payload.stage === "error") {
+        showToast(msg, "error");
+        if (el("btn-install-app-update")) {
+          el("btn-install-app-update").disabled = false;
+          el("btn-install-app-update").textContent = "Retry Update";
+        }
+        if (el("btn-banner-update-now")) {
+          el("btn-banner-update-now").disabled = false;
+          el("btn-banner-update-now").textContent = "Retry Update";
+        }
+      }
+    };
+
+    el("btn-check-app-update")?.addEventListener("click", () => runAppUpdateCheck({ silent: false }));
+    el("btn-install-app-update")?.addEventListener("click", triggerInstallAppUpdate);
+    el("btn-banner-update-now")?.addEventListener("click", triggerInstallAppUpdate);
+    el("btn-banner-update-later")?.addEventListener("click", () => {
+      el("app-update-banner")?.classList.add("is-hidden");
+    });
+
+    // Expose silent checker for bootstrap
+    window.__checkAppUpdateSilent = () => runAppUpdateCheck({ silent: true });
 
     el("btn-recheck-env").addEventListener("click", async () => {
       const env = await api().check_environment();
@@ -2422,6 +3172,22 @@
       showToast(res?.message || "Done", res?.ok ? "ok" : "error");
     });
 
+    el("btn-download-whisper")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const modelName = el("set-whisper-model")?.value || state.settings?.whisper_model || "base";
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = `Downloading ${modelName}...`;
+      try {
+        const res = await api().download_whisper_model(modelName);
+        if (res?.status) renderWhisperStatus(res.status);
+        showToast(res?.ok ? `Whisper '${modelName}' model ready` : (res?.error || "Whisper download failed"), res?.ok ? "ok" : "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+
     el("set-cookies")?.addEventListener("change", () => {
       const browserVal = el("set-cookies")?.value || "none";
       const fileVal = el("set-cookies-file")?.value || "";
@@ -2431,14 +3197,1836 @@
       );
     });
 
-    el("btn-set-browse-cookies")?.addEventListener("click", async () => {
-      const res = await api().pick_cookies_file();
+    el("btn-set-browse-ig-cookies")?.addEventListener("click", async () => {
+      const res = await api().pick_ig_cookies_file();
       if (res?.ok && res.settings) {
         renderSettings(res.settings);
-        showToast("cookies.txt file updated", "ok");
+        renderInstagramSession(res.instagram_session);
+        showToast("Instagram cookies.txt loaded", "ok");
       } else if (res?.error) {
         showToast(res.error, "error");
       }
+    });
+
+    el("btn-set-clear-ig-cookies")?.addEventListener("click", async () => {
+      const res = await api().clear_ig_cookies_file();
+      if (res?.ok) {
+        renderSettings(res.settings);
+        renderInstagramSession(res.instagram_session);
+        showToast("Instagram cookies cleared", "info");
+      }
+    });
+
+    el("btn-set-browse-fb-cookies")?.addEventListener("click", async () => {
+      const res = await api().pick_fb_cookies_file();
+      if (res?.ok && res.settings) {
+        renderSettings(res.settings);
+        renderFacebookSession(res.facebook_session);
+        showToast("Facebook cookies.txt updated", "ok");
+      } else if (res?.error) {
+        showToast(res.error, "error");
+      }
+    });
+
+    el("btn-set-clear-fb-cookies")?.addEventListener("click", async () => {
+      const res = await api().clear_fb_cookies_file();
+      if (res?.ok) {
+        renderSettings(res.settings);
+        renderFacebookSession(res.facebook_session);
+        showToast("Facebook cookies cleared", "info");
+      }
+    });
+
+    /* --- Reels Hub (Facebook & Instagram Isolated) + Saved Pages + Transcript Studio --- */
+    const activeReels = () => {
+      const plat = state.reelsPlatform === "instagram" ? "instagram" : "facebook";
+      return state.reelsByPlatform[plat];
+    };
+
+    const parseCompactViewsJs = (raw) => {
+      const text = String(raw || "").trim().replace(/,/g, "");
+      if (!text) return 0;
+      const m = text.match(/^([\d.]+)\s*([KMB])?$/i);
+      if (!m) return 0;
+      const base = Number(m[1]);
+      if (!Number.isFinite(base) || base <= 0) return 0;
+      const suffix = (m[2] || "").toUpperCase();
+      const mult = suffix === "B" ? 1e9 : suffix === "M" ? 1e6 : suffix === "K" ? 1e3 : 1;
+      return Math.round(base * mult);
+    };
+
+    const getSelectedScanFields = () => {
+      const fields = [];
+      document.querySelectorAll(".js-scan-field").forEach((chk) => {
+        if (chk.checked) fields.push(chk.value);
+      });
+      return fields;
+    };
+
+    const updateScanFieldsBadge = () => {
+      const count = getSelectedScanFields().length;
+      if (el("scan-fields-count")) el("scan-fields-count").textContent = String(count);
+    };
+
+    const updateReelsAuthPill = () => {
+      const pill = el("reels-auth-pill");
+      if (!pill) return;
+      const plat = state.reelsPlatform;
+      if (plat === "instagram") {
+        const ok = Boolean(state.instagramSession?.connected);
+        pill.textContent = ok ? "IG Session Active" : "IG Not Connected";
+        pill.className = `tag reels-auth-pill ${ok ? "is-ok" : "is-warn"}`;
+      } else {
+        const ok = Boolean(state.facebookSession?.connected);
+        pill.textContent = ok ? "FB Cookies Active" : "FB Public / No Cookies";
+        pill.className = `tag reels-auth-pill ${ok ? "is-ok" : ""}`;
+      }
+    };
+
+    const normPlat = (p) => (String(p || "").trim().toLowerCase() === "instagram" ? "instagram" : "facebook");
+
+    const formatCompactViewsJs = (n) => {
+      const num = Number(n || 0);
+      if (!Number.isFinite(num) || num <= 0) return "0";
+      if (num >= 1e9) return `${(num / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
+      if (num >= 1e6) return `${(num / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
+      if (num >= 1e3) return `${(num / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+      return String(Math.round(num));
+    };
+
+    const renderSavedProjectsDropdown = () => {
+      const sel = el("saved-project-select");
+      const delBtn = el("btn-delete-saved-project");
+      if (!sel) return;
+      const curPlat = state.reelsPlatform === "instagram" ? "instagram" : "facebook";
+      const projects = (state.reelsProjects || []).filter((p) => normPlat(p.platform) === curPlat);
+      const curId = activeReels().projectId || "";
+      if (projects.length === 0) {
+        sel.innerHTML = `<option value="">No saved ${curPlat === "instagram" ? "Instagram" : "Facebook"} pages yet</option>`;
+        if (delBtn) delBtn.classList.add("is-hidden");
+        return;
+      }
+      const opts = [`<option value="">Select saved page...</option>`];
+      projects.forEach((p) => {
+        const tag = normPlat(p.platform) === "instagram" ? "IG" : "FB";
+        const cnt = p.count ?? p.reel_count ?? 0;
+        const label = `[${tag}] ${p.page_name || "Page"} (${cnt})`;
+        opts.push(
+          `<option value="${escapeHtml(p.project_id)}" ${p.project_id === curId ? "selected" : ""}>${escapeHtml(label)}</option>`
+        );
+      });
+      sel.innerHTML = opts.join("");
+      if (delBtn) delBtn.classList.toggle("is-hidden", !curId);
+    };
+
+    const getSortedFilteredFbReels = () => {
+      const rs = activeReels();
+      const query = (el("fb-filter-input")?.value || "").trim().toLowerCase();
+      const minViews = parseCompactViewsJs(el("fb-min-views-input")?.value || "");
+      const sortMode = el("fb-sort-select")?.value || rs.sort || "views_desc";
+      rs.filterQuery = query;
+      rs.minViews = el("fb-min-views-input")?.value || "";
+      rs.sort = sortMode;
+
+      const base = (rs.items || []).filter((it) => {
+        if (minViews > 0 && Number(it.views || 0) < minViews) return false;
+        if (!query) return true;
+        return (
+          (it.title || "").toLowerCase().includes(query) ||
+          (it.caption || "").toLowerCase().includes(query) ||
+          String(it.id || "").includes(query)
+        );
+      });
+      if (sortMode === "views_desc") {
+        return [...base].sort((a, b) => (b.views || 0) - (a.views || 0) || (a.order || 0) - (b.order || 0));
+      }
+      if (sortMode === "views_asc") {
+        return [...base].sort((a, b) => (a.views || 0) - (b.views || 0) || (a.order || 0) - (b.order || 0));
+      }
+      return [...base].sort((a, b) => (a.order || 0) - (b.order || 0));
+    };
+
+    const syncFbSelectionSummary = () => {
+      const rs = activeReels();
+      const selCount = rs.selectedIds.size;
+      const labelEl = el("fb-selected-label");
+      if (labelEl) labelEl.textContent = `${selCount} selected`;
+      const toggleBtn = el("btn-fb-toggle-select-all");
+      if (toggleBtn) {
+        toggleBtn.textContent = selCount > 0 ? "Unselect All" : "Select All";
+      }
+      ["btn-fb-batch-download", "btn-fb-export-txt", "btn-fb-export-csv", "btn-fb-export-md"].forEach((id) => {
+        const b = el(id);
+        if (b) b.disabled = selCount === 0 || rs.exportRunning;
+      });
+    };
+
+    const syncFbScanBarState = () => {
+      const rs = activeReels();
+      const scanning = Boolean(rs.scanning);
+      el("btn-fb-scan")?.classList.toggle("is-hidden", scanning);
+      el("btn-fb-stop")?.classList.toggle("is-hidden", !scanning);
+      const urlVal = (el("fb-page-url-input")?.value || "").trim();
+      el("btn-fb-clear-url")?.classList.toggle("is-hidden", !urlVal);
+      el("btn-fb-paste-url")?.classList.toggle("is-hidden", Boolean(urlVal));
+      const loadBar = el("reels-load-more-bar");
+      if (loadBar) {
+        const showLoadMore = !scanning && (rs.items || []).length > 0 && Boolean(rs.targetUrl || urlVal);
+        loadBar.classList.toggle("is-hidden", !showLoadMore);
+        if (el("reels-load-more-info")) {
+          el("reels-load-more-info").textContent = `Showing ${(rs.items || []).length} reels in page order`;
+        }
+      }
+    };
+
+    const resolveThumbUrl = (rawUrl) => {
+      const u = String(rawUrl || "").trim();
+      if (!u) return "";
+      if (
+        window.location.protocol.startsWith("http") &&
+        (u.includes("cdninstagram.com") || u.includes("fbcdn.net"))
+      ) {
+        const tok = typeof window.__AIPY_THUMB_TOKEN__ === "string" ? window.__AIPY_THUMB_TOKEN__ : "";
+        return `/thumb-proxy?url=${encodeURIComponent(u)}&token=${encodeURIComponent(tok)}`;
+      }
+      return u;
+    };
+
+    const computeMedianViewsJs = (items) => {
+      const vals = (items || [])
+        .map((it) => Number(it.views || 0))
+        .filter((v) => v > 0)
+        .sort((a, b) => a - b);
+      if (vals.length === 0) return 0;
+      const mid = Math.floor(vals.length / 2);
+      return vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+    };
+
+    const formatOutlierMultJs = (views, medianViews) => {
+      const v = Number(views || 0);
+      if (medianViews <= 0 || v <= 0) return { mult: 0, label: "" };
+      const mult = v / medianViews;
+      const label = mult >= 10 ? `${Math.round(mult)}x` : `${mult.toFixed(1)}x`;
+      return { mult, label };
+    };
+
+    const renderFbReelsGrid = ({ resetAnimation = false } = {}) => {
+      const rs = activeReels();
+      state.fbScan = rs; // keep alias updated
+      const grid = el("fb-reels-grid");
+      const empty = el("fb-empty-state");
+      const toolbar = el("fb-results-toolbar");
+      const navBadge = el("fb-scan-nav-count");
+      if (!grid) return;
+
+      const activeCount = (rs.items || []).length;
+      if (navBadge) {
+        navBadge.textContent = String(activeCount);
+        navBadge.classList.toggle("is-hidden", activeCount === 0);
+      }
+
+      const totalCount = (rs.items || []).length;
+      if (el("fb-page-heading")) {
+        el("fb-page-heading").textContent =
+          rs.pageName || (state.reelsPlatform === "instagram" ? "Instagram Reels" : "Facebook Reels");
+      }
+      if (el("fb-total-count-pill")) {
+        el("fb-total-count-pill").textContent = `${totalCount} ${totalCount === 1 ? "reel" : "reels"}`;
+      }
+      const medianViews = computeMedianViewsJs(rs.items);
+      if (el("fb-total-views-pill")) {
+        const medTxt = medianViews > 0 && totalCount >= 3 ? ` • ${formatCompactViewsJs(Math.round(medianViews))} median` : "";
+        el("fb-total-views-pill").textContent = `${rs.totalViewsText || "0"} total views${medTxt}`;
+      }
+
+      const list = getSortedFilteredFbReels();
+      const showGrid = list.length > 0 || rs.scanning;
+      if (empty) empty.classList.toggle("is-hidden", showGrid);
+      if (toolbar) toolbar.classList.toggle("is-hidden", totalCount === 0);
+
+      if (resetAnimation) {
+        rs.renderedIds.clear();
+      }
+
+      const showRank = rs.sort === "views_desc";
+      const cardsHtml = list
+        .map((item, idx) => {
+          const isNew = !rs.renderedIds.has(item.id);
+          rs.renderedIds.add(item.id);
+          const selected = rs.selectedIds.has(item.id);
+          const delayMs = isNew ? Math.min(idx, 12) * 24 : 0;
+          const animStyle = isNew ? `style="animation-delay:${delayMs}ms"` : 'style="animation:none"';
+          const thumbSrc = resolveThumbUrl(item.thumbnail);
+          const thumbHtml = thumbSrc
+            ? `<img class="reel-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+            : `<div class="reel-thumb-fallback">${thumbPlaceholderSvg()}</div>`;
+          const hasTranscript = Boolean((item.transcript || "").trim());
+          const badgeHtml = hasTranscript
+            ? `<div class="fb-reel-badges-row"><span class="fb-reel-mini-badge is-transcript">Transcript</span></div>`
+            : "";
+          const outlier = totalCount >= 3 ? formatOutlierMultJs(item.views, medianViews) : { mult: 0, label: "" };
+          const outlierHtml =
+            outlier.mult >= 1.8
+              ? `<span class="reel-outlier-badge ${outlier.mult >= 4 ? "is-mega" : ""}" title="${escapeHtml(outlier.label)} above page median views">${escapeHtml(outlier.label)}</span>`
+              : "";
+
+          const expInfo = rs.exportItems?.get(item.id);
+          const expActive = rs.exportRunning && rs.exportActiveId === item.id;
+          const expStatus = expActive ? "running" : expInfo?.status || "";
+          const expCardCls =
+            expStatus === "running"
+              ? "is-export-active"
+              : expStatus === "queued" && rs.exportRunning
+              ? "is-export-queued"
+              : expStatus === "done"
+              ? "is-export-done"
+              : expStatus === "error"
+              ? "is-export-error"
+              : "";
+          const laserHtml =
+            expStatus === "running"
+              ? `<div class="reel-laser-glow" data-laser="1"></div><div class="reel-laser-beam" data-laser="1"></div>`
+              : "";
+          const expPillHtml =
+            expStatus === "running"
+              ? `<span class="reel-export-pill is-live" data-export-pill="1">Live AI</span>`
+              : expStatus === "done"
+              ? `<span class="reel-export-pill is-done" data-export-pill="1">✓ Done</span>`
+              : expStatus === "error"
+              ? `<span class="reel-export-pill is-error" data-export-pill="1">Failed</span>`
+              : expStatus === "queued" && rs.exportRunning
+              ? `<span class="reel-export-pill is-queued" data-export-pill="1">Queued</span>`
+              : "";
+
+          return `
+            <article class="reel-card fb-reel-card ${selected ? "is-selected" : ""} ${expCardCls}" data-reel-id="${escapeHtml(item.id)}" ${animStyle} title="${escapeHtml(item.caption || item.title)}">
+              ${thumbHtml}
+              ${laserHtml}
+              <div class="reel-top-overlay">
+                <div class="reel-top-left">
+                  <input type="checkbox" class="reel-select-box" data-reel-check="${escapeHtml(item.id)}" ${selected ? "checked" : ""} aria-label="Select reel ${escapeHtml(item.title)}" />
+                  ${showRank ? `<span class="reel-rank-badge ${idx < 3 ? "is-top" : ""}">#${idx + 1}</span>` : ""}
+                  ${outlierHtml}
+                </div>
+                <div class="reel-quick-actions" style="${expPillHtml ? "opacity:1" : ""}">
+                  ${expPillHtml}
+                  <button class="reel-icon-btn" type="button" data-reel-action="download" data-reel-id="${escapeHtml(item.id)}" title="Download video">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+              <div class="reel-bottom-overlay">
+                <div class="reel-views-row">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <span>${escapeHtml(item.views_text || "0")}</span>
+                </div>
+                <div class="reel-title-line">${escapeHtml(item.caption || item.title || "")}</div>
+                ${badgeHtml}
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      let skeletonsHtml = "";
+      if (rs.scanning) {
+        const skelCount = list.length === 0 ? 8 : 3;
+        for (let s = 0; s < skelCount; s += 1) {
+          skeletonsHtml += `<div class="reel-skeleton-card skeleton-block" aria-hidden="true"></div>`;
+        }
+      }
+
+      grid.classList.toggle("show-checkboxes", Boolean(el("fb-show-checkboxes")?.checked));
+      grid.innerHTML = cardsHtml + skeletonsHtml;
+      grid.querySelectorAll("img.reel-thumb").forEach((img) => {
+        img.addEventListener("error", () => {
+          const fallback = document.createElement("div");
+          fallback.className = "reel-thumb-fallback";
+          fallback.innerHTML = thumbPlaceholderSvg();
+          img.replaceWith(fallback);
+        });
+      });
+      syncFbSelectionSummary();
+      syncFbScanBarState();
+    };
+
+    const showFbError = (msg, showCookieShortcut = false) => {
+      const box = el("fb-scan-error");
+      const txt = el("fb-scan-error-text");
+      const btn = el("btn-fb-goto-cookies");
+      if (!box || !txt) return;
+      if (!msg) {
+        box.classList.add("is-hidden");
+        txt.textContent = "";
+        btn?.classList.add("is-hidden");
+        return;
+      }
+      txt.textContent = msg;
+      if (btn) {
+        btn.textContent = state.reelsPlatform === "instagram" ? "Connect Instagram" : "Set FB cookies.txt";
+        btn.classList.toggle("is-hidden", !showCookieShortcut);
+      }
+      box.classList.remove("is-hidden");
+    };
+
+    const updateFbStatusStrip = ({ visible = true, pulsing = false, done = false, msg = "", meta = "", showCancel = false, openPath = "" }) => {
+      const strip = el("fb-status-strip");
+      const dot = el("fb-status-dot");
+      const msgEl = el("fb-status-msg");
+      const metaEl = el("fb-status-meta");
+      const cancelBtn = el("btn-fb-cancel-export");
+      const openBtn = el("btn-fb-open-export");
+      if (!strip) return;
+      strip.classList.toggle("is-hidden", !visible);
+      if (dot) {
+        dot.classList.toggle("is-pulsing", pulsing);
+        dot.classList.toggle("is-done", done);
+      }
+      if (msgEl) msgEl.textContent = msg;
+      if (metaEl) metaEl.textContent = meta;
+      if (cancelBtn) cancelBtn.classList.toggle("is-hidden", !showCancel);
+      activeReels().exportFilePath = openPath || "";
+      if (openBtn) openBtn.classList.toggle("is-hidden", !openPath);
+    };
+
+    let spotlightTypeTimer = null;
+
+    const syncGridCardsExportOverlay = (scrollActive = false) => {
+      const rs = activeReels();
+      const grid = el("fb-reels-grid");
+      if (!grid) return;
+      grid.querySelectorAll("article.fb-reel-card[data-reel-id]").forEach((card) => {
+        const rid = card.getAttribute("data-reel-id") || "";
+        const info = rs.exportItems?.get(rid);
+        const isActive = rs.exportRunning && rs.exportActiveId === rid;
+        const st = isActive ? "running" : info?.status || "";
+
+        card.classList.toggle("is-export-active", st === "running");
+        card.classList.toggle("is-export-queued", st === "queued" && Boolean(rs.exportRunning));
+        card.classList.toggle("is-export-done", st === "done");
+        card.classList.toggle("is-export-error", st === "error");
+
+        const existingLaser = card.querySelectorAll("[data-laser]");
+        if (st === "running" && existingLaser.length === 0) {
+          const glow = document.createElement("div");
+          glow.className = "reel-laser-glow";
+          glow.setAttribute("data-laser", "1");
+          const beam = document.createElement("div");
+          beam.className = "reel-laser-beam";
+          beam.setAttribute("data-laser", "1");
+          card.insertBefore(beam, card.firstChild);
+          card.insertBefore(glow, card.firstChild);
+        } else if (st !== "running" && existingLaser.length > 0) {
+          existingLaser.forEach((n) => n.remove());
+        }
+
+        const actionsWrap = card.querySelector(".reel-quick-actions");
+        if (actionsWrap) {
+          let pill = actionsWrap.querySelector("[data-export-pill]");
+          let wantCls = "";
+          let wantTxt = "";
+          if (st === "running") {
+            wantCls = "reel-export-pill is-live";
+            wantTxt = "Live AI";
+          } else if (st === "done") {
+            wantCls = "reel-export-pill is-done";
+            wantTxt = "✓ Done";
+          } else if (st === "error") {
+            wantCls = "reel-export-pill is-error";
+            wantTxt = "Failed";
+          } else if (st === "queued" && rs.exportRunning) {
+            wantCls = "reel-export-pill is-queued";
+            wantTxt = "Queued";
+          }
+          if (wantTxt) {
+            if (!pill) {
+              pill = document.createElement("span");
+              pill.setAttribute("data-export-pill", "1");
+              actionsWrap.insertBefore(pill, actionsWrap.firstChild);
+            }
+            if (pill.className !== wantCls || pill.textContent !== wantTxt) {
+              pill.className = wantCls;
+              pill.textContent = wantTxt;
+            }
+            actionsWrap.style.opacity = "1";
+          } else if (pill) {
+            pill.remove();
+            actionsWrap.style.opacity = "";
+          }
+        }
+
+        if (scrollActive && st === "running") {
+          try {
+            card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          } catch (_) {}
+        }
+      });
+    };
+
+    const startSpotlightTypewriter = (rs) => {
+      if (spotlightTypeTimer) return;
+      spotlightTypeTimer = setInterval(() => {
+        const curRs = activeReels();
+        const box = document.getElementById("spotlight-tw-box");
+        if (!box) return;
+        const target = String(curRs.exportTargetText || "");
+        let shown = String(curRs.exportShownText || "");
+        if (!target.startsWith(shown)) {
+          shown = "";
+        }
+        if (shown.length < target.length) {
+          const step = Math.max(2, Math.ceil((target.length - shown.length) / 10));
+          shown = target.slice(0, shown.length + step);
+          curRs.exportShownText = shown;
+        }
+        const cursor = curRs.exportRunning ? " ▍" : "";
+        box.textContent = (shown || curRs.exportPhaseMsg || "Preparing Whisper AI audio pipeline...") + cursor;
+        if (!curRs.exportRunning && shown.length >= target.length) {
+          clearInterval(spotlightTypeTimer);
+          spotlightTypeTimer = null;
+        }
+      }, 34);
+    };
+
+    const renderExportDrawer = () => {
+      const rs = activeReels();
+      const drawer = el("reels-export-drawer");
+      const itemsWrap = el("reels-export-items");
+      if (!drawer || !itemsWrap) return;
+      const total = rs.exportItems.size;
+      if (total === 0) {
+        drawer.classList.add("is-hidden");
+        return;
+      }
+      drawer.classList.remove("is-hidden");
+
+      let doneCount = 0;
+      rs.exportItems.forEach((info) => {
+        if (info.status === "done" || info.status === "error") doneCount += 1;
+      });
+
+      if (el("reels-export-summary")) {
+        el("reels-export-summary").textContent = `${doneCount} / ${total}`;
+      }
+      const cancelBtn = el("btn-drawer-cancel");
+      if (cancelBtn) cancelBtn.classList.toggle("is-hidden", !rs.exportRunning);
+      const openBtn = el("btn-drawer-open-file");
+      if (openBtn) {
+        openBtn.classList.toggle("is-hidden", Boolean(rs.exportRunning) || !rs.exportFilePath);
+        openBtn.textContent =
+          rs.exportMode === "csv" ? "Open .csv" : rs.exportMode === "txt" ? "Open Folder" : "Open Ranked .md";
+      }
+
+      if (!rs.exportRunning && rs.exportSummaryMsg) {
+        if (el("reels-export-title")) el("reels-export-title").textContent = "Export Complete";
+        if (el("reels-spotlight-phase")) el("reels-spotlight-phase").textContent = "";
+        if (el("reels-spotlight-eta")) el("reels-spotlight-eta").textContent = "100%";
+        const fname = (rs.exportFilePath || "").split(/[\\/]/).pop() || "Transcripts ready";
+        itemsWrap.innerHTML = `
+          <div class="spotlight-done-banner">
+            <div class="spotlight-done-left">
+              <span class="spotlight-done-icon">✓</span>
+              <div class="spotlight-done-copy">
+                <div class="spotlight-done-title">${escapeHtml(rs.exportSummaryMsg)}</div>
+                <div class="spotlight-done-sub">${escapeHtml(fname)}</div>
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (el("reels-export-title")) el("reels-export-title").textContent = "Live Whisper Transcription";
+      if (el("reels-spotlight-phase")) {
+        el("reels-spotlight-phase").textContent = rs.exportPhaseMsg ? `• ${rs.exportPhaseMsg}` : "";
+      }
+
+      const activeId = rs.exportActiveId || Array.from(rs.exportItems.keys())[Math.min(doneCount, total - 1)];
+      const activeInfo = rs.exportItems.get(activeId) || { title: "Preparing reel..." };
+      const sortedList = getSortedFilteredFbReels();
+      const rankIdx = sortedList.findIndex((it) => it.id === activeId);
+      const fullItem = (rs.items || []).find((it) => it.id === activeId);
+      const rankLabel = `#${rankIdx >= 0 ? rankIdx + 1 : Math.min(total, doneCount + 1)}`;
+      const thumbSrc = resolveThumbUrl(fullItem?.thumbnail || "");
+
+      const inFlightFrac = rs.exportRunning ? Math.min(0.85, ((rs.exportSegCount || 0) * 0.14) + 0.12) : 0;
+      const pct = Math.min(99, Math.max(2, Math.round(((doneCount + inFlightFrac) / Math.max(1, total)) * 100)));
+
+      let etaStr = "";
+      if (rs.exportStartedAt && total > doneCount) {
+        const elapsedSec = Math.max(1, (Date.now() - rs.exportStartedAt) / 1000);
+        const avgPerReel = doneCount > 0 ? elapsedSec / doneCount : 6.5;
+        const remSec = Math.max(2, Math.round((total - doneCount - inFlightFrac) * avgPerReel));
+        etaStr = remSec >= 60 ? `~${Math.floor(remSec / 60)}m ${remSec % 60}s left` : `~${remSec}s left`;
+      }
+      if (el("reels-spotlight-eta")) el("reels-spotlight-eta").textContent = etaStr;
+
+      // Update in-place if Spotlight DOM already exists so equalizer & typewriter never flicker!
+      let stageRow = itemsWrap.querySelector(".spotlight-stage-row");
+      if (!stageRow) {
+        itemsWrap.innerHTML = `
+          <div class="spotlight-stage-row">
+            <div class="spotlight-thumb-card">
+              <img class="spotlight-thumb-img is-hidden" id="spotlight-thumb-img" alt="" referrerpolicy="no-referrer" />
+              <span class="spotlight-thumb-rank" id="spotlight-rank-pill">#1</span>
+              <div class="spotlight-eq-bars" aria-hidden="true">
+                <span class="spotlight-eq-bar" style="animation-delay:0ms"></span>
+                <span class="spotlight-eq-bar" style="animation-delay:130ms"></span>
+                <span class="spotlight-eq-bar" style="animation-delay:260ms"></span>
+                <span class="spotlight-eq-bar" style="animation-delay:90ms"></span>
+                <span class="spotlight-eq-bar" style="animation-delay:210ms"></span>
+              </div>
+            </div>
+            <div class="spotlight-main-col">
+              <div class="spotlight-title-row">
+                <span class="spotlight-reel-title" id="spotlight-reel-title"></span>
+                <span class="spotlight-pct-label tabular" id="spotlight-pct-label">0%</span>
+              </div>
+              <div class="spotlight-prog-track">
+                <div class="spotlight-prog-fill" id="spotlight-prog-fill" style="width:2%"></div>
+              </div>
+              <div class="spotlight-typewriter" id="spotlight-tw-box"></div>
+            </div>
+          </div>
+        `;
+      }
+
+      const imgEl = document.getElementById("spotlight-thumb-img");
+      if (imgEl) {
+        if (thumbSrc) {
+          if (imgEl.getAttribute("src") !== thumbSrc) imgEl.setAttribute("src", thumbSrc);
+          imgEl.classList.remove("is-hidden");
+        } else {
+          imgEl.classList.add("is-hidden");
+        }
+      }
+      const rankEl = document.getElementById("spotlight-rank-pill");
+      if (rankEl) rankEl.textContent = rankLabel;
+      const titleEl = document.getElementById("spotlight-reel-title");
+      if (titleEl) {
+        titleEl.textContent = `Transcribing ${Math.min(total, doneCount + 1)} / ${total} — ${activeInfo.title || activeId}`;
+      }
+      const pctEl = document.getElementById("spotlight-pct-label");
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      const fillEl = document.getElementById("spotlight-prog-fill");
+      if (fillEl) fillEl.style.width = `${pct}%`;
+
+      startSpotlightTypewriter(rs);
+    };
+
+    const switchReelsPlatform = (platform, { preserveUrl = false } = {}) => {
+      const next = platform === "instagram" ? "instagram" : "facebook";
+      state.reelsPlatform = next;
+      document.querySelectorAll("#reels-platform-segmented .reels-plat-btn").forEach((btn) => {
+        const active = btn.dataset.platform === next;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      const urlIcon = el("reels-url-icon");
+      if (urlIcon) {
+        urlIcon.innerHTML =
+          next === "instagram"
+            ? '<rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>'
+            : '<path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>';
+      }
+      const urlInput = el("fb-page-url-input");
+      if (urlInput) {
+        urlInput.placeholder =
+          next === "instagram"
+            ? "Paste Instagram Profile URL (e.g. instagram.com/username/reels)"
+            : "Paste Facebook Page URL (e.g. facebook.com/pagename/reels)";
+        if (!preserveUrl) {
+          urlInput.value = activeReels().targetUrl || "";
+        }
+      }
+      if (el("reels-empty-title")) {
+        el("reels-empty-title").textContent =
+          next === "instagram" ? "Scan an Instagram Profile for Reels" : "Scan a Facebook Page for Reels";
+      }
+      const rs = activeReels();
+      if (el("fb-filter-input")) el("fb-filter-input").value = rs.filterQuery || "";
+      if (el("fb-min-views-input")) el("fb-min-views-input").value = rs.minViews || "";
+      if (el("fb-sort-select")) el("fb-sort-select").value = rs.sort || "views_desc";
+
+      showFbError("");
+      updateReelsAuthPill();
+      renderSavedProjectsDropdown();
+      renderExportDrawer();
+      renderFbReelsGrid({ resetAnimation: true });
+    };
+
+    const applyLoadedProject = (proj) => {
+      if (!proj) return;
+      const plat = normPlat(proj.platform);
+      const rs = state.reelsByPlatform[plat];
+      rs.projectId = proj.project_id || "";
+      rs.pageName = proj.page_name || "";
+      rs.targetUrl = proj.target_url || "";
+      rs.totalViewsText = proj.total_views_text || formatCompactViewsJs(proj.total_views || 0);
+      rs.items = proj.items || [];
+      rs.selectedIds.clear();
+      rs.renderedIds.clear();
+      switchReelsPlatform(plat, { preserveUrl: false });
+      updateFbStatusStrip({
+        visible: rs.items.length > 0,
+        pulsing: false,
+        done: true,
+        msg: `Loaded ${rs.items.length} Reels from ${rs.pageName || "Saved Page"}`,
+        meta: `${rs.totalViewsText || "0"} total views`,
+      });
+    };
+
+    window.__onFbScanProgress = (payload) => {
+      if (!payload) return;
+      const plat = payload.platform === "instagram" ? "instagram" : "facebook";
+      const rs = state.reelsByPlatform[plat];
+      rs.pageName = payload.page_name || rs.pageName;
+      rs.targetUrl = payload.target_url || rs.targetUrl;
+      rs.totalViewsText = payload.total_views_text || "0";
+      rs.items = payload.items || [];
+      if (state.reelsPlatform === plat) {
+        updateFbStatusStrip({
+          visible: true,
+          pulsing: Boolean(payload.scanning),
+          done: !payload.scanning,
+          msg: payload.status || "Scanning...",
+          meta: `${payload.count || 0} reels • ${payload.total_views_text || "0"} views`,
+        });
+        renderFbReelsGrid({ resetAnimation: false });
+      }
+    };
+
+    window.__onFbScanDone = (res) => {
+      const plat = String(res?.platform || state.reelsPlatform).trim().toLowerCase() === "instagram" ? "instagram" : "facebook";
+      const rs = state.reelsByPlatform[plat];
+      rs.scanning = false;
+      if (state.reelsPlatform === plat) syncFbScanBarState();
+      if (!res || !res.ok) {
+        if (state.reelsPlatform === plat) {
+          updateFbStatusStrip({ visible: false });
+          showFbError(res?.error || "Scan failed.", Boolean(res?.login_required));
+          renderFbReelsGrid({ resetAnimation: false });
+        }
+        return;
+      }
+      if (res.project_id) rs.projectId = res.project_id;
+      if (Array.isArray(res.projects)) {
+        state.reelsProjects = res.projects;
+      }
+      rs.pageName = res.page_name || rs.pageName;
+      rs.targetUrl = res.target_url || rs.targetUrl;
+      rs.totalViewsText = res.total_views_text || "0";
+      rs.items = res.items || [];
+      if (state.reelsPlatform === plat) {
+        showFbError("");
+        renderSavedProjectsDropdown();
+        updateFbStatusStrip({
+          visible: true,
+          pulsing: false,
+          done: true,
+          msg: res.stopped
+            ? `Scan stopped (${res.count || 0} reels loaded)`
+            : `Found ${res.count || 0} Reels on ${res.page_name || "Page"}`,
+          meta: `${res.total_views_text || "0"} total views`,
+        });
+        renderFbReelsGrid({ resetAnimation: false });
+      }
+      showToast(`Scanned ${res.count || 0} ${plat === "instagram" ? "Instagram" : "Facebook"} Reels`, "ok");
+    };
+
+    window.__onReelEnriched = (payload) => {
+      if (!payload) return;
+      const rid = payload.reel_id || payload.item?.id;
+      const patch = payload.patch || payload.item;
+      if (!rid || !patch) return;
+      ["facebook", "instagram"].forEach((plat) => {
+        const rs = state.reelsByPlatform[plat];
+        if (payload.project_id && rs.projectId && rs.projectId !== payload.project_id) return;
+        const item = (rs.items || []).find((i) => i.id === rid);
+        if (item) {
+          Object.assign(item, patch);
+          if (state.reelsPlatform === plat) {
+            renderFbReelsGrid({ resetAnimation: false });
+          }
+          if (state.inspectorReelId === item.id && !el("reels-studio-view")?.classList.contains("is-hidden")) {
+            populateInspectorModal(item);
+          }
+        }
+      });
+    };
+
+    window.__onReelRateLimited = (payload) => {
+      const msg =
+        payload?.message ||
+        "Account Safety Shield paused metadata fetching (rate-limit detected). Wait a few minutes.";
+      showToast(msg, "error");
+    };
+
+    window.__onFbExportProgress = (payload) => {
+      if (!payload) return;
+      const rs = activeReels();
+      let switchedReel = false;
+      if (payload.reel_id) {
+        if (payload.item_status === "running" && rs.exportActiveId !== payload.reel_id) {
+          rs.exportActiveId = payload.reel_id;
+          rs.exportLiveLines = [];
+          rs.exportTargetText = "";
+          rs.exportShownText = "";
+          rs.exportSegCount = 0;
+          switchedReel = true;
+        }
+        const existing = rs.exportItems.get(payload.reel_id) || { title: payload.reel_id };
+        rs.exportItems.set(payload.reel_id, {
+          title: payload.title || existing.title,
+          status: payload.item_status || "running",
+          source: payload.source || "",
+          error: payload.error || "",
+        });
+      }
+      if (payload.phase_msg) {
+        rs.exportPhaseMsg = payload.phase_msg;
+      }
+      if (payload.live_line) {
+        if (!Array.isArray(rs.exportLiveLines)) rs.exportLiveLines = [];
+        const lastLine = rs.exportLiveLines[rs.exportLiveLines.length - 1];
+        if (lastLine !== payload.live_line) {
+          rs.exportLiveLines.push(payload.live_line);
+          if (rs.exportLiveLines.length > 2) {
+            rs.exportLiveLines = rs.exportLiveLines.slice(-2);
+          }
+          rs.exportSegCount = (rs.exportSegCount || 0) + 1;
+          rs.exportTargetText = rs.exportLiveLines.join("\n");
+        }
+      }
+      renderExportDrawer();
+      syncGridCardsExportOverlay(switchedReel);
+    };
+
+    window.__onFbExportDone = (res) => {
+      const rs = activeReels();
+      rs.exportRunning = false;
+      rs.exportActiveId = "";
+      syncFbSelectionSummary();
+      if (!res || !res.ok) {
+        rs.exportSummaryMsg = "";
+        renderExportDrawer();
+        syncGridCardsExportOverlay(false);
+        showToast(res?.error || "Transcript export failed", "error");
+        return;
+      }
+      if (Array.isArray(res.items) && res.items.length > 0) {
+        const byId = new Map(res.items.map((it) => [String(it.id), it]));
+        rs.items.forEach((it) => {
+          const upd = byId.get(String(it.id));
+          if (!upd) return;
+          if (upd.title && upd.title !== it.title) it.title = upd.title;
+          if (upd.caption && !it.caption) it.caption = upd.caption;
+          if (upd.posted_at && !it.posted_at) it.posted_at = upd.posted_at;
+          if (upd.transcript) {
+            it.transcript = upd.transcript;
+            it.transcript_source = upd.transcript_source || it.transcript_source;
+          }
+        });
+      }
+      const openTarget = res.file_path || res.output_dir || "";
+      rs.exportFilePath = openTarget;
+      const summary =
+        res.mode === "txt"
+          ? `Saved ${res.saved_count || 0} transcript files`
+          : res.mode === "csv"
+          ? `Saved CSV report (${res.exported_count || 0} reels)`
+          : `Ranked Markdown Export Complete (${res.transcribed_count || 0}/${res.exported_count || 0} transcribed)`;
+      rs.exportSummaryMsg = res.cancelled ? `${summary} (Stopped early)` : summary;
+      if (el("reels-drawer-dot")) {
+        el("reels-drawer-dot").classList.remove("is-pulsing");
+        el("reels-drawer-dot").classList.add("is-done");
+      }
+      renderExportDrawer();
+      renderFbReelsGrid({ resetAnimation: false });
+      showToast(summary, "ok");
+    };
+
+    const runFbPageScan = async ({ appendCount = 0 } = {}) => {
+      const pageUrl = (el("fb-page-url-input")?.value || "").trim();
+      if (!pageUrl) {
+        showFbError("Paste a Facebook Page or Instagram Profile URL first.");
+        return;
+      }
+      // Auto-detect platform from URL
+      const lower = pageUrl.toLowerCase();
+      if (lower.includes("instagram.com") && state.reelsPlatform !== "instagram") {
+        switchReelsPlatform("instagram", { preserveUrl: true });
+      } else if ((lower.includes("facebook.com") || lower.includes("fb.watch")) && state.reelsPlatform !== "facebook") {
+        switchReelsPlatform("facebook", { preserveUrl: true });
+      }
+
+      const rs = activeReels();
+      showFbError("");
+      rs.scanning = true;
+      rs.targetUrl = pageUrl;
+      if (!appendCount) {
+        rs.items = [];
+        rs.selectedIds.clear();
+        rs.renderedIds.clear();
+        rs.pageName = "";
+        rs.totalViewsText = "0";
+        rs.projectId = "";
+      }
+      syncFbScanBarState();
+      updateFbStatusStrip({
+        visible: true,
+        pulsing: true,
+        done: false,
+        msg: appendCount
+          ? `Loading +${appendCount} more ${state.reelsPlatform === "instagram" ? "Instagram" : "Facebook"} Reels...`
+          : `Starting ${state.reelsPlatform === "instagram" ? "Instagram" : "Facebook"} Reels scanner...`,
+        meta: `${rs.items.length} reels`,
+      });
+      renderFbReelsGrid({ resetAnimation: !appendCount });
+
+      const baseLimit = Number(el("fb-scan-limit")?.value || 50);
+      const limit = appendCount ? rs.items.length + appendCount : baseLimit;
+      const fields = getSelectedScanFields();
+      const appendProjectId = appendCount ? rs.projectId : "";
+
+      const res = api().start_reels_scan
+        ? await api().start_reels_scan(state.reelsPlatform, pageUrl, limit, fields, appendProjectId)
+        : await api().start_fb_scan(pageUrl, limit);
+
+      if (!res || !res.ok) {
+        rs.scanning = false;
+        syncFbScanBarState();
+        updateFbStatusStrip({ visible: false });
+        showFbError(res?.error || "Could not start scan.");
+        renderFbReelsGrid({ resetAnimation: !appendCount });
+      }
+    };
+
+    // Full-Tab Reel Studio, Video Switcher & Voice-Synced Transcript Helpers
+    let studioStreamReqSeq = 0;
+    let studioActiveCueIdx = -1;
+    let studioTrMode = "sync";
+
+    const formatCueTime = (sec) => {
+      const s = Math.max(0, Math.floor(Number(sec || 0)));
+      const mins = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+    };
+
+    const setStudioTranscriptMode = (mode) => {
+      const colsEl = document.querySelector(".studio-columns");
+      if (mode === "details") {
+        colsEl?.classList.add("is-showing-details");
+        el("btn-tr-mode-sync")?.classList.remove("active");
+        el("btn-tr-mode-edit")?.classList.remove("active");
+        el("btn-tr-mode-details")?.classList.add("active");
+        return;
+      }
+      colsEl?.classList.remove("is-showing-details");
+      studioTrMode = mode === "edit" ? "edit" : "sync";
+      el("btn-tr-mode-sync")?.classList.toggle("active", studioTrMode === "sync");
+      el("btn-tr-mode-edit")?.classList.toggle("active", studioTrMode === "edit");
+      el("btn-tr-mode-details")?.classList.remove("active");
+      el("btn-tr-mode-sync")?.setAttribute("aria-selected", studioTrMode === "sync" ? "true" : "false");
+      el("btn-tr-mode-edit")?.setAttribute("aria-selected", studioTrMode === "edit" ? "true" : "false");
+      el("tr-sync-pane")?.classList.toggle("is-hidden", studioTrMode !== "sync");
+      el("tr-edit-pane")?.classList.toggle("is-hidden", studioTrMode !== "edit");
+    };
+
+    const updateTranscriptStats = () => {
+      const txt = el("tr-editor-textarea")?.value || "";
+      const trimmed = txt.trim();
+      const words = trimmed ? trimmed.split(/\s+/).length : 0;
+      if (el("tr-editor-stats")) {
+        el("tr-editor-stats").textContent = `${words} words • ${txt.length} chars`;
+      }
+      const empty = words === 0;
+      if (el("btn-tr-copy")) el("btn-tr-copy").disabled = empty;
+      if (el("btn-tr-export-txt")) el("btn-tr-export-txt").disabled = empty;
+      if (el("btn-tr-export-srt")) el("btn-tr-export-srt").disabled = empty;
+    };
+
+    const renderStudioSyncCues = (item) => {
+      const listEl = el("tr-sync-list");
+      if (!listEl || !item) return;
+      studioActiveCueIdx = -1;
+      const segs = Array.isArray(item.transcript_segments) ? item.transcript_segments : [];
+      if (segs.length > 0) {
+        listEl.innerHTML = segs
+          .map((seg, idx) => {
+            const start = Number(seg.start || 0);
+            const end = Number(seg.end || start + 2);
+            return `
+              <button class="tr-sync-line" type="button" data-cue-idx="${idx}" data-cue-start="${start}" data-cue-end="${end}">
+                <span class="tr-sync-time tabular">${formatCueTime(start)}</span>
+                <span class="tr-sync-text">${escapeHtml((seg.text || "").trim())}</span>
+              </button>
+            `;
+          })
+          .join("");
+        return;
+      }
+      const txt = (item.transcript || "").trim();
+      if (txt) {
+        const lines = txt.split(/\n+/).filter(Boolean);
+        listEl.innerHTML =
+          `<div class="tr-sync-hint">Saved without timestamps — click "Generate with Whisper" for live voice sync, or switch to Edit Text.</div>` +
+          lines
+            .map(
+              (line) => `
+              <div class="tr-sync-line">
+                <span class="tr-sync-time tabular">—</span>
+                <span class="tr-sync-text">${escapeHtml(line)}</span>
+              </div>
+            `
+            )
+            .join("");
+        return;
+      }
+      listEl.innerHTML = `<div class="tr-sync-hint">No transcript yet. Click "Generate with Whisper" above to create a voice-synced transcript.</div>`;
+    };
+
+    const updateStudioSyncHighlight = (currentTimeSec) => {
+      const listEl = el("tr-sync-list");
+      if (!listEl) return;
+      const cues = listEl.querySelectorAll(".tr-sync-line[data-cue-start]");
+      if (!cues.length) return;
+      let matchIdx = -1;
+      cues.forEach((btn, idx) => {
+        const s = Number(btn.dataset.cueStart || 0);
+        const e = Number(btn.dataset.cueEnd || s + 2);
+        if (currentTimeSec >= s && currentTimeSec <= e + 0.15) {
+          matchIdx = idx;
+        }
+      });
+      if (matchIdx === -1) {
+        cues.forEach((btn, idx) => {
+          const s = Number(btn.dataset.cueStart || 0);
+          if (currentTimeSec >= s) matchIdx = idx;
+        });
+      }
+      if (matchIdx !== studioActiveCueIdx) {
+        studioActiveCueIdx = matchIdx;
+        cues.forEach((btn, idx) => {
+          const active = idx === matchIdx;
+          btn.classList.toggle("is-active", active);
+          if (active && studioTrMode === "sync") {
+            btn.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          }
+        });
+      }
+    };
+
+    const renderStudioSwitcher = () => {
+      const wrap = el("studio-switcher-list");
+      if (!wrap) return;
+      const all = getSortedFilteredFbReels();
+      const q = (el("studio-switcher-search")?.value || "").trim().toLowerCase();
+      const filtered = q
+        ? all.filter(
+            (it) =>
+              (it.title || "").toLowerCase().includes(q) ||
+              (it.caption || "").toLowerCase().includes(q) ||
+              String(it.id || "").includes(q)
+          )
+        : all;
+
+      if (el("studio-switcher-count")) {
+        el("studio-switcher-count").textContent = String(all.length);
+      }
+
+      const activeIdx = all.findIndex((i) => i.id === state.inspectorReelId);
+      if (el("studio-position-pill")) {
+        el("studio-position-pill").textContent =
+          activeIdx >= 0 ? `${activeIdx + 1} / ${all.length}` : `${all.length}`;
+      }
+      if (el("btn-studio-prev")) el("btn-studio-prev").disabled = activeIdx <= 0;
+      if (el("btn-studio-next")) el("btn-studio-next").disabled = activeIdx < 0 || activeIdx >= all.length - 1;
+
+      wrap.innerHTML = filtered
+        .map((item) => {
+          const active = item.id === state.inspectorReelId;
+          const rankIdx = all.findIndex((a) => a.id === item.id);
+          const thumbSrc = resolveThumbUrl(item.thumbnail);
+          const thumb = thumbSrc
+            ? `<img class="studio-sw-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+            : `<div class="studio-sw-thumb"></div>`;
+          const hasTr = Boolean((item.transcript || "").trim());
+          return `
+            <button class="studio-switcher-item ${active ? "is-active" : ""}" type="button" data-studio-reel-id="${escapeHtml(item.id)}">
+              ${thumb}
+              <div class="studio-sw-meta">
+                <div class="studio-sw-title">#${rankIdx + 1} ${escapeHtml(item.caption || item.title || `Reel #${item.id}`)}</div>
+                <div class="studio-sw-sub tabular">
+                  <span>${escapeHtml(item.views_text || "0")}</span>
+                  ${hasTr ? `<span class="studio-sw-tr">• Transcript</span>` : ""}
+                </div>
+              </div>
+            </button>
+          `;
+        })
+        .join("");
+    };
+
+    const loadStudioVideoStream = async (item, { autoplay = false } = {}) => {
+      const video = el("studio-video-player");
+      const poster = el("inspector-thumb");
+      const overlay = el("studio-video-overlay");
+      const statusTxt = el("studio-video-status");
+      const playBtn = el("btn-studio-play-toggle");
+      if (!video || !item) return;
+
+      const reqId = ++studioStreamReqSeq;
+      if (overlay) overlay.classList.remove("is-hidden");
+      if (statusTxt) statusTxt.textContent = "Loading video stream...";
+      if (playBtn) playBtn.textContent = "Loading...";
+
+      try {
+        const res = await api().get_reel_stream_url(item.url);
+        if (reqId !== studioStreamReqSeq) return;
+        if (!res?.ok || !res.stream_url) {
+          if (statusTxt) statusTxt.textContent = res?.error || "Could not load video stream.";
+          if (playBtn) {
+            playBtn.classList.remove("is-hidden");
+            playBtn.textContent = "Retry Play";
+          }
+          return;
+        }
+        video.src = res.stream_url;
+        video.playbackRate = state.studioPlaybackRate || 1;
+        video.classList.remove("is-hidden");
+        poster?.classList.add("is-hidden");
+        overlay?.classList.add("is-hidden");
+        if (playBtn) playBtn.classList.add("is-hidden");
+        if (autoplay) {
+          video.play().catch(() => {});
+        }
+      } catch (_) {
+        if (reqId !== studioStreamReqSeq) return;
+        if (statusTxt) statusTxt.textContent = "Stream load failed.";
+        if (playBtn) playBtn.textContent = "Retry Play";
+      }
+    };
+
+    const populateInspectorModal = (item) => {
+      if (!item) return;
+      state.inspectorReelId = item.id;
+      const videoEl = el("studio-video-player");
+      const videoVisible = Boolean(videoEl && !videoEl.classList.contains("is-hidden"));
+      const thumbEl = el("inspector-thumb");
+      if (thumbEl) {
+        const thumbSrc = resolveThumbUrl(item.thumbnail);
+        thumbEl.src = thumbSrc;
+        thumbEl.classList.toggle("is-hidden", videoVisible || !thumbSrc);
+      }
+      if (el("inspector-modal-title")) {
+        el("inspector-modal-title").textContent = item.title || `Reel #${item.id}`;
+      }
+      if (el("inspector-modal-sub")) {
+        const rsNow = activeReels();
+        const med = computeMedianViewsJs(rsNow.items);
+        const out = (rsNow.items || []).length >= 3 ? formatOutlierMultJs(item.views, med) : { mult: 0, label: "" };
+        const outPart = out.mult >= 1.5 ? ` • ${out.label} median` : "";
+        el("inspector-modal-sub").textContent = `${rsNow.pageName || "Reels Hub"} • ${item.views_text || "0"} views${outPart}`;
+      }
+      if (el("inspector-rank-badge")) {
+        const rankIdx = getSortedFilteredFbReels().findIndex((a) => a.id === item.id);
+        el("inspector-rank-badge").textContent = `#${rankIdx >= 0 ? rankIdx + 1 : item.order || 1}`;
+      }
+      if (el("inspector-views")) el("inspector-views").textContent = item.views_text || "0";
+      if (el("inspector-likes")) el("inspector-likes").textContent = item.likes_text || (item.likes ? String(item.likes) : "—");
+      if (el("inspector-comments-count")) {
+        el("inspector-comments-count").textContent = item.comments_count ? String(item.comments_count) : "—";
+      }
+      if (el("inspector-posted-at")) el("inspector-posted-at").textContent = item.posted_at || "—";
+      if (el("inspector-caption")) {
+        el("inspector-caption").textContent =
+          item.caption || item.title || 'No caption extracted yet. Click "Fetch Details" to load full caption.';
+        el("inspector-caption").scrollTop = 0;
+      }
+      const commentsWrap = el("inspector-comments-list");
+      const comments = Array.isArray(item.top_comments) ? item.top_comments : [];
+      if (el("studio-comments-badge")) {
+        el("studio-comments-badge").textContent = String(comments.length);
+      }
+      if (commentsWrap) {
+        commentsWrap.scrollTop = 0;
+        commentsWrap.innerHTML =
+          comments.length > 0
+            ? comments
+                .map((c) => {
+                  const text =
+                    typeof c === "string"
+                      ? c
+                      : c?.author
+                      ? `${c.author}: ${c.text || ""}`
+                      : c?.text || "";
+                  return `<div class="inspector-comment-item">${escapeHtml(text)}</div>`;
+                })
+                .join("")
+            : `<span class="inspector-empty-note">No comments loaded yet.</span>`;
+      }
+      if (el("tr-editor-textarea")) {
+        el("tr-editor-textarea").value = item.transcript || "";
+      }
+      if (el("tr-editor-source-badge")) {
+        el("tr-editor-source-badge").textContent = item.transcript_source || (item.transcript ? "Saved" : "Draft");
+      }
+      updateTranscriptStats();
+      renderStudioSyncCues(item);
+      renderStudioSwitcher();
+    };
+
+    const openInspectorModal = (item, { loadVideo = true } = {}) => {
+      if (!item) return;
+      const video = el("studio-video-player");
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        video.classList.add("is-hidden");
+      }
+      el("studio-video-overlay")?.classList.add("is-hidden");
+      if (el("btn-studio-play-toggle")) {
+        el("btn-studio-play-toggle").classList.remove("is-hidden");
+        el("btn-studio-play-toggle").textContent = "Load & Play";
+      }
+
+      populateInspectorModal(item);
+      const hasSegments = Array.isArray(item.transcript_segments) && item.transcript_segments.length > 0;
+      setStudioTranscriptMode(hasSegments || !(item.transcript || "").trim() ? "sync" : "edit");
+
+      el("reels-grid-view")?.classList.add("is-hidden");
+      el("reels-studio-view")?.classList.remove("is-hidden");
+      document.querySelector(".main-area")?.classList.add("is-studio-mode");
+      el("panel-scanner")?.classList.add("is-studio-active");
+
+      if (loadVideo) {
+        loadStudioVideoStream(item, { autoplay: false });
+      }
+      // Auto-fetch missing Caption / Date+Time / Likes / Comments smoothly without blocking UI
+      const needsDetails =
+        !item.caption ||
+        !item.posted_at ||
+        !item.likes ||
+        !Array.isArray(item.top_comments) ||
+        item.top_comments.length === 0;
+      if (needsDetails && !item._autoDetailsDone && api()?.fetch_reel_details) {
+        item._autoDetailsDone = true;
+        const rs = activeReels();
+        api()
+          .fetch_reel_details(rs.projectId || "", item.id, item.url, ["caption", "date", "likes", "comments"])
+          .then((res) => {
+            if (res?.ok && res.patch) {
+              Object.assign(item, res.patch);
+              renderFbReelsGrid({ resetAnimation: false });
+              if (state.inspectorReelId === item.id && !el("reels-studio-view")?.classList.contains("is-hidden")) {
+                populateInspectorModal(item);
+              }
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const closeInspectorModal = () => {
+      studioStreamReqSeq += 1;
+      const video = el("studio-video-player");
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+      el("reels-studio-view")?.classList.add("is-hidden");
+      el("reels-grid-view")?.classList.remove("is-hidden");
+      document.querySelector(".main-area")?.classList.remove("is-studio-mode");
+      el("panel-scanner")?.classList.remove("is-studio-active");
+      state.inspectorReelId = null;
+    };
+
+    // Platform switcher & Saved Pages events
+    document.querySelectorAll("#reels-platform-segmented .reels-plat-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchReelsPlatform(btn.dataset.platform));
+    });
+
+    el("saved-project-select")?.addEventListener("change", async (e) => {
+      const pid = e.target.value;
+      if (!pid) return;
+      const res = await api().load_reels_project(pid);
+      if (res?.ok && res.project) {
+        if (Array.isArray(res.projects)) state.reelsProjects = res.projects;
+        applyLoadedProject(res.project);
+      } else {
+        showToast(res?.error || "Could not load saved page", "error");
+      }
+    });
+
+    el("btn-delete-saved-project")?.addEventListener("click", async () => {
+      const rs = activeReels();
+      if (!rs.projectId) return;
+      const res = await api().delete_reels_project(rs.projectId);
+      if (res?.ok) {
+        state.reelsProjects = res.projects || [];
+        rs.projectId = "";
+        rs.items = [];
+        rs.pageName = "";
+        rs.targetUrl = "";
+        rs.totalViewsText = "0";
+        rs.selectedIds.clear();
+        renderSavedProjectsDropdown();
+        renderFbReelsGrid({ resetAnimation: true });
+        updateFbStatusStrip({ visible: false });
+        showToast("Saved page deleted", "info");
+      }
+    });
+
+    // Scan Fields popover
+    el("btn-scan-fields-toggle")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = el("scan-fields-menu");
+      if (!menu) return;
+      const hidden = menu.classList.toggle("is-hidden");
+      el("fb-scanner-bar")?.classList.toggle("has-open-menu", !hidden);
+      e.currentTarget.setAttribute("aria-expanded", hidden ? "false" : "true");
+    });
+    document.querySelectorAll(".js-scan-field").forEach((chk) => {
+      chk.addEventListener("change", updateScanFieldsBadge);
+    });
+    document.addEventListener("click", (e) => {
+      const wrap = e.target.closest(".scan-fields-wrap");
+      if (!wrap) {
+        el("scan-fields-menu")?.classList.add("is-hidden");
+        el("fb-scanner-bar")?.classList.remove("has-open-menu");
+        el("btn-scan-fields-toggle")?.setAttribute("aria-expanded", "false");
+      }
+    });
+    updateScanFieldsBadge();
+
+    el("fb-page-url-input")?.addEventListener("input", () => {
+      const val = (el("fb-page-url-input")?.value || "").trim().toLowerCase();
+      if (val.includes("instagram.com/") && state.reelsPlatform !== "instagram") {
+        switchReelsPlatform("instagram", { preserveUrl: true });
+      } else if ((val.includes("facebook.com/") || val.includes("fb.watch/")) && state.reelsPlatform !== "facebook") {
+        switchReelsPlatform("facebook", { preserveUrl: true });
+      }
+      syncFbScanBarState();
+    });
+    el("fb-page-url-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (!activeReels().scanning) runFbPageScan();
+      }
+    });
+    el("btn-fb-clear-url")?.addEventListener("click", () => {
+      if (el("fb-page-url-input")) el("fb-page-url-input").value = "";
+      syncFbScanBarState();
+      showFbError("");
+      el("fb-page-url-input")?.focus();
+    });
+    el("btn-fb-paste-url")?.addEventListener("click", async () => {
+      let text = "";
+      try {
+        if (navigator.clipboard?.readText) text = await navigator.clipboard.readText();
+      } catch (_) {}
+      if (!text && api()?.read_clipboard_links) {
+        try {
+          const clip = await api().read_clipboard_links();
+          if (clip?.urls?.length) text = clip.urls[0];
+        } catch (_) {}
+      }
+      if (text && el("fb-page-url-input")) {
+        el("fb-page-url-input").value = text.trim();
+        el("fb-page-url-input").dispatchEvent(new Event("input"));
+      }
+    });
+    el("btn-fb-scan")?.addEventListener("click", () => runFbPageScan());
+    el("btn-reels-load-25")?.addEventListener("click", () => runFbPageScan({ appendCount: 25 }));
+    el("btn-reels-load-50")?.addEventListener("click", () => runFbPageScan({ appendCount: 50 }));
+    el("btn-fb-stop")?.addEventListener("click", () => api().stop_fb_scan());
+    el("btn-fb-goto-cookies")?.addEventListener("click", () => {
+      setActiveTab("settings");
+      setSettingsSubTab("cookies");
+    });
+
+    el("fb-filter-input")?.addEventListener("input", () => renderFbReelsGrid({ resetAnimation: true }));
+    el("fb-min-views-input")?.addEventListener("input", () => renderFbReelsGrid({ resetAnimation: true }));
+    el("fb-sort-select")?.addEventListener("change", () => renderFbReelsGrid({ resetAnimation: true }));
+    el("fb-show-checkboxes")?.addEventListener("change", (e) => {
+      el("fb-reels-grid")?.classList.toggle("show-checkboxes", Boolean(e.target.checked));
+    });
+
+    el("btn-fb-toggle-select-all")?.addEventListener("click", () => {
+      const rs = activeReels();
+      if (rs.selectedIds.size > 0) {
+        rs.selectedIds.clear();
+      } else {
+        getSortedFilteredFbReels().forEach((it) => rs.selectedIds.add(it.id));
+      }
+      renderFbReelsGrid({ resetAnimation: false });
+    });
+    el("btn-fb-select-top10")?.addEventListener("click", () => {
+      const rs = activeReels();
+      rs.selectedIds.clear();
+      getSortedFilteredFbReels()
+        .slice(0, 10)
+        .forEach((it) => rs.selectedIds.add(it.id));
+      renderFbReelsGrid({ resetAnimation: false });
+    });
+    el("btn-fb-select-top25")?.addEventListener("click", () => {
+      const rs = activeReels();
+      rs.selectedIds.clear();
+      getSortedFilteredFbReels()
+        .slice(0, 25)
+        .forEach((it) => rs.selectedIds.add(it.id));
+      renderFbReelsGrid({ resetAnimation: false });
+    });
+
+    el("fb-reels-grid")?.addEventListener("click", async (e) => {
+      const rs = activeReels();
+      const actionBtn = e.target.closest("button[data-reel-action]");
+      if (actionBtn) {
+        e.stopPropagation();
+        const rid = actionBtn.dataset.reelId;
+        const item = rs.items.find((i) => i.id === rid);
+        if (!item) return;
+        const preset = el("fb-dl-quality")?.value || "video_1080";
+        const res = await api().enqueue_download({
+          url: item.url,
+          title: item.title,
+          platform: state.reelsPlatform === "instagram" ? "Instagram" : "Facebook",
+          thumbnail: item.thumbnail,
+          duration_text: item.duration_text || "--:--",
+          aspect_ratio: 9 / 16,
+          format_preset: preset,
+          cookies_browser: state.settings?.cookies_browser || "none",
+          subtitle_mode: "none",
+        });
+        if (res?.ok) {
+          ingestJobSnapshot(res.job, { prependIfMissing: true, ignoreIfAlreadyTracked: true });
+          showToast("Reel added to download queue", "ok");
+        }
+        return;
+      }
+
+      const checkbox = e.target.closest("input[data-reel-check]");
+      if (checkbox) {
+        e.stopPropagation();
+        const rid = checkbox.dataset.reelCheck;
+        if (checkbox.checked) rs.selectedIds.add(rid);
+        else rs.selectedIds.delete(rid);
+        checkbox.closest(".reel-card")?.classList.toggle("is-selected", checkbox.checked);
+        syncFbSelectionSummary();
+        return;
+      }
+
+      const card = e.target.closest(".reel-card[data-reel-id]");
+      if (card) {
+        const rid = card.dataset.reelId;
+        const item = rs.items.find((i) => i.id === rid);
+        if (item) openInspectorModal(item);
+      }
+    });
+
+    const getSelectedSortedReels = () => {
+      const rs = activeReels();
+      return getSortedFilteredFbReels().filter((it) => rs.selectedIds.has(it.id));
+    };
+
+    el("btn-fb-batch-download")?.addEventListener("click", async () => {
+      const selected = getSelectedSortedReels();
+      if (selected.length === 0) return;
+      const preset = el("fb-dl-quality")?.value || "video_1080";
+      const cookiesBrowser = state.settings?.cookies_browser || "none";
+      const platLabel = state.reelsPlatform === "instagram" ? "Instagram" : "Facebook";
+      const payload = selected.map((item) => ({
+        url: item.url,
+        title: item.title,
+        platform: platLabel,
+        thumbnail: item.thumbnail,
+        duration_text: item.duration_text || "--:--",
+        aspect_ratio: 9 / 16,
+        format_preset: preset,
+        cookies_browser: cookiesBrowser,
+        subtitle_mode: "none",
+      }));
+      const res = await api().enqueue_batch(payload);
+      if (res?.ok) {
+        (res.added || []).forEach((job) =>
+          ingestJobSnapshot(job, { prependIfMissing: true, ignoreIfAlreadyTracked: true })
+        );
+        setActiveTab("grab");
+        showToast(`Queued ${res.added.length} ${platLabel} Reels`, "ok");
+      } else {
+        showToast("Could not queue selected reels", "error");
+      }
+    });
+
+    const startTranscriptExport = async (mode) => {
+      const rs = activeReels();
+      const selected = getSelectedSortedReels();
+      if (selected.length === 0 || rs.exportRunning) return;
+      rs.exportRunning = true;
+      rs.exportMode = mode;
+      rs.exportStartedAt = Date.now();
+      rs.exportActiveId = selected[0]?.id || "";
+      rs.exportLiveLines = [];
+      rs.exportTargetText = "";
+      rs.exportShownText = "";
+      rs.exportSegCount = 0;
+      rs.exportPhaseMsg = "Starting Whisper AI pipeline...";
+      rs.exportSummaryMsg = "";
+      rs.exportFilePath = "";
+      rs.exportItems.clear();
+      selected.forEach((it) => {
+        rs.exportItems.set(it.id, { title: it.title || it.id, status: "queued", source: "", error: "" });
+      });
+      // Hide duplicate top scan strip while Spotlight Stage is active
+      updateFbStatusStrip({ visible: false });
+      if (el("reels-drawer-dot")) {
+        el("reels-drawer-dot").classList.add("is-pulsing");
+        el("reels-drawer-dot").classList.remove("is-done");
+      }
+      el("reels-export-items")?.classList.remove("is-hidden");
+      if (el("btn-drawer-toggle")) el("btn-drawer-toggle").textContent = "Hide";
+      renderExportDrawer();
+      syncGridCardsExportOverlay(true);
+      syncFbSelectionSummary();
+      const useWhisper = Boolean(el("fb-use-whisper")?.checked);
+      const res = await api().start_fb_transcript_export(
+        mode,
+        rs.pageName || (state.reelsPlatform === "instagram" ? "Instagram Profile" : "Facebook Page"),
+        rs.targetUrl || (el("fb-page-url-input")?.value || "").trim(),
+        selected,
+        useWhisper,
+        rs.projectId || ""
+      );
+      if (!res?.ok) {
+        rs.exportRunning = false;
+        rs.exportActiveId = "";
+        syncFbSelectionSummary();
+        renderExportDrawer();
+        syncGridCardsExportOverlay(false);
+        showToast(res?.error || "Could not start export", "error");
+      }
+    };
+
+    el("btn-fb-export-md")?.addEventListener("click", () => startTranscriptExport("md"));
+    el("btn-fb-export-txt")?.addEventListener("click", () => startTranscriptExport("txt"));
+    el("btn-fb-export-csv")?.addEventListener("click", () => startTranscriptExport("csv"));
+    el("btn-fb-cancel-export")?.addEventListener("click", () => api().cancel_fb_transcript_export());
+    el("btn-drawer-cancel")?.addEventListener("click", () => api().cancel_fb_transcript_export());
+    el("btn-fb-open-export")?.addEventListener("click", () => {
+      if (activeReels().exportFilePath) api().open_folder(activeReels().exportFilePath);
+    });
+    el("btn-drawer-open-file")?.addEventListener("click", () => {
+      if (activeReels().exportFilePath) api().open_folder(activeReels().exportFilePath);
+    });
+    el("btn-drawer-toggle")?.addEventListener("click", (e) => {
+      const wrap = el("reels-export-items");
+      if (!wrap) return;
+      const hidden = wrap.classList.toggle("is-hidden");
+      e.currentTarget.textContent = hidden ? "Show" : "Hide";
+    });
+
+    // Full-Tab Reel Studio Events
+    el("btn-studio-back")?.addEventListener("click", closeInspectorModal);
+    el("studio-switcher-search")?.addEventListener("input", renderStudioSwitcher);
+    el("studio-switcher-list")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-studio-reel-id]");
+      if (!btn) return;
+      const rid = btn.dataset.studioReelId;
+      const item = activeReels().items.find((i) => i.id === rid);
+      if (item) openInspectorModal(item);
+    });
+
+    const stepStudioReel = (delta) => {
+      const all = getSortedFilteredFbReels();
+      const idx = all.findIndex((i) => i.id === state.inspectorReelId);
+      const nextIdx = idx + delta;
+      if (nextIdx >= 0 && nextIdx < all.length) {
+        openInspectorModal(all[nextIdx]);
+      }
+    };
+    el("btn-studio-prev")?.addEventListener("click", () => stepStudioReel(-1));
+    el("btn-studio-next")?.addEventListener("click", () => stepStudioReel(1));
+
+    el("btn-tr-mode-sync")?.addEventListener("click", () => setStudioTranscriptMode("sync"));
+    el("btn-tr-mode-edit")?.addEventListener("click", () => setStudioTranscriptMode("edit"));
+    el("btn-tr-mode-details")?.addEventListener("click", () => setStudioTranscriptMode("details"));
+    el("btn-meta-back-transcript")?.addEventListener("click", () => setStudioTranscriptMode(studioTrMode || "sync"));
+    el("btn-studio-toggle-rail")?.addEventListener("click", () => {
+      document.querySelector(".studio-columns")?.classList.toggle("is-rail-collapsed");
+    });
+
+    el("btn-studio-play-toggle")?.addEventListener("click", () => {
+      const video = el("studio-video-player");
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      if (!video || !item) return;
+      if (!video.getAttribute("src")) {
+        loadStudioVideoStream(item, { autoplay: true });
+      } else if (video.paused) {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    });
+
+    el("studio-video-player")?.addEventListener("play", () => {
+      if (el("btn-studio-play-toggle")) el("btn-studio-play-toggle").textContent = "Pause";
+    });
+    el("studio-video-player")?.addEventListener("pause", () => {
+      if (el("btn-studio-play-toggle")) el("btn-studio-play-toggle").textContent = "Play";
+    });
+    el("studio-video-player")?.addEventListener("timeupdate", (e) => {
+      updateStudioSyncHighlight(e.currentTarget.currentTime || 0);
+    });
+
+    el("studio-speed-pills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-speed]");
+      if (!btn) return;
+      const spd = Number(btn.dataset.speed || 1);
+      state.studioPlaybackRate = spd;
+      document.querySelectorAll("#studio-speed-pills .chip-btn").forEach((b) => {
+        b.classList.toggle("is-active", b === btn);
+      });
+      const video = el("studio-video-player");
+      if (video) video.playbackRate = spd;
+    });
+
+    el("tr-sync-list")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".tr-sync-line[data-cue-start]");
+      if (!btn) return;
+      const startSec = Number(btn.dataset.cueStart || 0);
+      const video = el("studio-video-player");
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      if (!video || !item) return;
+      if (!video.getAttribute("src")) {
+        await loadStudioVideoStream(item, { autoplay: false });
+      }
+      if (video.getAttribute("src")) {
+        video.currentTime = startSec;
+        video.play().catch(() => {});
+      }
+    });
+
+    el("tr-editor-textarea")?.addEventListener("input", updateTranscriptStats);
+
+    el("btn-inspector-open-url")?.addEventListener("click", () => {
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      if (item?.url && /^https?:\/\//i.test(String(item.url).trim())) {
+        window.open(item.url, "_blank", "noopener,noreferrer");
+      }
+    });
+
+    el("btn-inspector-copy-caption")?.addEventListener("click", async () => {
+      const txt = el("inspector-caption")?.textContent || "";
+      if (txt && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(txt);
+        showToast("Caption copied", "ok");
+      }
+    });
+
+    el("btn-inspector-download")?.addEventListener("click", async () => {
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      if (!item) return;
+      const preset = el("fb-dl-quality")?.value || "video_1080";
+      const res = await api().enqueue_download({
+        url: item.url,
+        title: item.title,
+        platform: state.reelsPlatform === "instagram" ? "Instagram" : "Facebook",
+        thumbnail: item.thumbnail,
+        duration_text: item.duration_text || "--:--",
+        aspect_ratio: 9 / 16,
+        format_preset: preset,
+        cookies_browser: state.settings?.cookies_browser || "none",
+        subtitle_mode: "none",
+      });
+      if (res?.ok) {
+        ingestJobSnapshot(res.job, { prependIfMissing: true, ignoreIfAlreadyTracked: true });
+        showToast("Reel added to download queue", "ok");
+      }
+    });
+
+    el("btn-inspector-fetch-details")?.addEventListener("click", async (e) => {
+      const rs = activeReels();
+      const item = rs.items.find((i) => i.id === state.inspectorReelId);
+      if (!item) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "Fetching...";
+      try {
+        const res = await api().fetch_reel_details(
+          rs.projectId || "",
+          item.id,
+          item.url,
+          ["caption", "date", "likes", "comments"]
+        );
+        if (res?.ok && res.patch) {
+          Object.assign(item, res.patch);
+          populateInspectorModal(item);
+          renderFbReelsGrid({ resetAnimation: false });
+          showToast("Reel details updated", "ok");
+        } else {
+          showToast(res?.error || "Could not fetch details", "error");
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+
+    el("btn-tr-generate")?.addEventListener("click", async (e) => {
+      const rs = activeReels();
+      const item = rs.items.find((i) => i.id === state.inspectorReelId);
+      if (!item) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "Transcribing...";
+      try {
+        const modelName = el("tr-editor-model")?.value || "base";
+        const lang = el("tr-editor-lang")?.value || "en";
+        const res = await api().transcribe_single_reel(rs.projectId || "", item.id, item.url, modelName, lang);
+        if (res?.ok) {
+          item.transcript = res.text || "";
+          item.transcript_segments = res.segments || [];
+          item.transcript_source = res.source || "whisper";
+          item.hook = res.hook || item.hook || "";
+          populateInspectorModal(item);
+          renderFbReelsGrid({ resetAnimation: false });
+          showToast("Transcript generated (temp audio auto-deleted)", "ok");
+        } else {
+          showToast(res?.error || "Transcription failed", "error");
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+
+    el("btn-tr-replace-all")?.addEventListener("click", () => {
+      const ta = el("tr-editor-textarea");
+      const findVal = el("tr-find-input")?.value || "";
+      const repVal = el("tr-replace-input")?.value || "";
+      if (!ta || !findVal) return;
+      ta.value = ta.value.split(findVal).join(repVal);
+      updateTranscriptStats();
+    });
+
+    el("btn-tr-remove-ts")?.addEventListener("click", () => {
+      const ta = el("tr-editor-textarea");
+      if (!ta) return;
+      ta.value = ta.value.replace(/\[?\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\]?\s*/g, "");
+      updateTranscriptStats();
+    });
+
+    el("btn-tr-fix-space")?.addEventListener("click", () => {
+      const ta = el("tr-editor-textarea");
+      if (!ta) return;
+      ta.value = ta.value
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      updateTranscriptStats();
+    });
+
+    el("btn-tr-save")?.addEventListener("click", async () => {
+      const rs = activeReels();
+      const item = rs.items.find((i) => i.id === state.inspectorReelId);
+      const txt = el("tr-editor-textarea")?.value || "";
+      if (!item) return;
+      const res = await api().save_reel_transcript(rs.projectId || "", item.id, txt);
+      if (res?.ok) {
+        item.transcript = txt;
+        item.transcript_source = "edited";
+        if (el("tr-editor-source-badge")) el("tr-editor-source-badge").textContent = "edited";
+        renderFbReelsGrid({ resetAnimation: false });
+        showToast("Transcript draft saved", "ok");
+      } else {
+        showToast(res?.error || "Could not save draft", "error");
+      }
+    });
+
+    el("btn-tr-copy")?.addEventListener("click", async () => {
+      const txt = el("tr-editor-textarea")?.value || "";
+      if (txt && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(txt);
+        showToast("Transcript copied", "ok");
+      }
+    });
+
+    const downloadTextBlob = (filename, content) => {
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+
+    const saveStudioTranscriptFile = async (filename, content) => {
+      const clean = (content || "").trim();
+      if (!clean) {
+        showToast("No transcript to export yet", "error");
+        return;
+      }
+      if (api()?.export_single_transcript_file) {
+        try {
+          const res = await api().export_single_transcript_file(filename, clean);
+          if (res?.ok && res.file_path) {
+            showToast(`Saved: ${res.file_path.split(/[\\/]/).pop()}`, "ok");
+            return;
+          }
+          if (res?.error) {
+            showToast(res.error, "error");
+            return;
+          }
+        } catch (_) {}
+      }
+      downloadTextBlob(filename, clean);
+    };
+
+    el("btn-tr-export-txt")?.addEventListener("click", () => {
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      const txt = el("tr-editor-textarea")?.value || "";
+      saveStudioTranscriptFile(`reel-${item?.id || "transcript"}.txt`, txt);
+    });
+
+    el("btn-tr-export-srt")?.addEventListener("click", () => {
+      const item = activeReels().items.find((i) => i.id === state.inspectorReelId);
+      const segs = Array.isArray(item?.transcript_segments) ? item.transcript_segments : [];
+      let srt = "";
+      if (segs.length > 0) {
+        const fmt = (sec) => {
+          const totalMs = Math.max(0, Math.round(Number(sec || 0) * 1000));
+          const ms = totalMs % 1000;
+          const totalS = Math.floor(totalMs / 1000);
+          const s = totalS % 60;
+          const m = Math.floor(totalS / 60) % 60;
+          const h = Math.floor(totalS / 3600);
+          const pad = (n, w = 2) => String(n).padStart(w, "0");
+          return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
+        };
+        srt = segs
+          .map((seg, i) => `${i + 1}\n${fmt(seg.start)} --> ${fmt(seg.end)}\n${(seg.text || "").trim()}\n`)
+          .join("\n");
+      } else {
+        const txt = (el("tr-editor-textarea")?.value || "").trim();
+        srt = txt ? `1\n00:00:00,000 --> 00:00:30,000\n${txt}\n` : "";
+      }
+      saveStudioTranscriptFile(`reel-${item?.id || "transcript"}.srt`, srt);
     });
 
     el("btn-settings-connect-ig")?.addEventListener("click", () => {
@@ -2449,30 +5037,74 @@
     el("btn-settings-disconnect-ig")?.addEventListener("click", async () => {
       const res = await api().disconnect_instagram();
       if (res?.ok) {
+        if (res.settings) renderSettings(res.settings);
         renderInstagramSession(res.instagram_session);
         showToast("Instagram session disconnected", "ok");
       }
     });
 
-    el("btn-save-settings").addEventListener("click", async () => {
-      const btn = el("btn-save-settings");
+    el("set-clipboard-autodetect")?.addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      const res = await api().update_settings({ clipboard_autodetect: enabled });
+      if (res?.settings) renderSettings(res.settings);
+      if (!enabled) hideClipboardBanner({ remember: false });
+      showToast(enabled ? "Clipboard auto-detect ON" : "Clipboard auto-detect OFF", enabled ? "ok" : "info");
+    });
+
+    el("set-auto-download-paste")?.addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      syncAutoDownloadToggle(enabled);
+      const res = await api().update_settings({ auto_download_on_paste: enabled });
+      if (res?.settings) renderSettings(res.settings);
+      showToast(
+        enabled ? "Auto preview & download on paste ON" : "Auto preview & download on paste OFF",
+        enabled ? "ok" : "info"
+      );
+    });
+
+    const saveAllPreferences = async (triggerBtn) => {
       const res = await api().update_settings({
         output_dir: el("set-output-dir").value.trim(),
         default_format: el("set-default-format").value,
         cookies_browser: el("set-cookies").value,
-        cookies_file: el("set-cookies-file")?.value.trim() || "",
         max_concurrent: Number(el("set-concurrent").value),
         studio_root: el("set-studio-root").value.trim(),
+        whisper_cpu_mode: el("set-whisper-cpu")?.value || "balanced",
+        whisper_model: el("set-whisper-model")?.value || "base",
+        keep_whisper_audio: Boolean(el("set-keep-whisper-audio")?.checked),
         clipboard_autodetect: Boolean(el("set-clipboard-autodetect").checked),
+        auto_download_on_paste: Boolean(el("set-auto-download-paste").checked),
       });
       if (res?.ok) {
         renderSettings(res.settings);
+        if (api()?.get_whisper_status) {
+          try {
+            const ws = await api().get_whisper_status();
+            if (ws) renderWhisperStatus(ws);
+          } catch (_) {}
+        }
         if (res.settings?.clipboard_autodetect === false) {
           hideClipboardBanner({ remember: false });
         }
-        flashButtonConfirmed(btn, "Saved");
+        if (triggerBtn) flashButtonConfirmed(triggerBtn, "Saved");
         showToast("Preferences saved", "ok");
       }
+    };
+
+    el("btn-save-settings")?.addEventListener("click", (e) => saveAllPreferences(e.currentTarget));
+    document.querySelectorAll(".js-save-prefs").forEach((btn) => {
+      btn.addEventListener("click", (e) => saveAllPreferences(e.currentTarget));
+    });
+    // Auto-save dropdowns & toggles on change so preferences never get lost
+    [
+      "set-default-format",
+      "set-concurrent",
+      "set-cookies",
+      "set-whisper-cpu",
+      "set-whisper-model",
+      "set-keep-whisper-audio",
+    ].forEach((ctrlId) => {
+      el(ctrlId)?.addEventListener("change", () => saveAllPreferences(null));
     });
 
     el("btn-close-studio-modal").addEventListener("click", closeStudioModal);
@@ -2493,9 +5125,13 @@
     // Global keyboard shortcuts
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        closeAllRowMenus();
         if (!el("shortcuts-modal").classList.contains("is-hidden")) closeShortcutsModal();
         if (!el("bulk-modal").classList.contains("is-hidden")) closeBulkModal();
         if (!el("studio-modal").classList.contains("is-hidden")) closeStudioModal();
+        if (el("reels-studio-view") && !el("reels-studio-view").classList.contains("is-hidden")) {
+          el("btn-studio-back")?.click();
+        }
         return;
       }
 
@@ -2523,9 +5159,9 @@
         return;
       }
 
-      if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2" || e.key === "3")) {
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4")) {
         e.preventDefault();
-        const tabMap = { 1: "grab", 2: "history", 3: "settings" };
+        const tabMap = { 1: "grab", 2: "history", 3: "scanner", 4: "settings" };
         setActiveTab(tabMap[e.key]);
         return;
       }
@@ -2580,9 +5216,20 @@
   async function bootstrap() {
     bindEvents();
     const data = await api().get_bootstrap();
+    if (data.app_version && el("app-version-pill")) {
+      el("app-version-pill").textContent = `v${data.app_version}`;
+    }
     renderEnvironment(data.environment);
+    setTimeout(() => {
+      if (typeof window.__checkAppUpdateSilent === "function") {
+        window.__checkAppUpdateSilent();
+      }
+    }, 3200);
     renderSettings(data.settings);
     renderInstagramSession(data.instagram_session);
+    renderFacebookSession(data.facebook_session);
+    renderWhisperStatus(data.whisper_status);
+    state.reelsProjects = data.reels_projects || [];
     state.history = data.history || [];
     state.queue = [];
     (data.queue || []).forEach((job) => {
@@ -2590,6 +5237,68 @@
     });
     renderQueue();
     renderHistory();
+
+    if (data.active_reels_project) {
+      const p = data.active_reels_project;
+      const plat = String(p.platform || "").trim().toLowerCase() === "instagram" ? "instagram" : "facebook";
+      const rs = state.reelsByPlatform[plat];
+      rs.projectId = p.project_id || "";
+      rs.pageName = p.page_name || "";
+      rs.targetUrl = p.target_url || "";
+      const tv = Number(p.total_views || 0);
+      rs.totalViewsText = p.total_views_text || (tv >= 1e6 ? `${(tv / 1e6).toFixed(1).replace(/\.0$/, "")}M` : tv >= 1e3 ? `${(tv / 1e3).toFixed(1).replace(/\.0$/, "")}K` : String(tv));
+      rs.items = p.items || [];
+      state.reelsPlatform = plat;
+      document.querySelectorAll("#reels-platform-segmented .reels-plat-btn").forEach((btn) => {
+        const active = btn.dataset.platform === plat;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (el("fb-page-url-input")) {
+        el("fb-page-url-input").value = rs.targetUrl || "";
+        el("fb-page-url-input").placeholder =
+          plat === "instagram"
+            ? "Paste Instagram Profile URL (e.g. instagram.com/username/reels)"
+            : "Paste Facebook Page URL (e.g. facebook.com/pagename/reels)";
+      }
+      if (el("fb-page-heading")) el("fb-page-heading").textContent = rs.pageName || "Scanned Reels";
+      if (el("fb-total-count-pill")) el("fb-total-count-pill").textContent = `${rs.items.length} reels`;
+      if (el("fb-total-views-pill")) el("fb-total-views-pill").textContent = `${rs.totalViewsText || "0"} total views`;
+      const sel = el("saved-project-select");
+      if (sel) {
+        const platProjects = state.reelsProjects.filter(
+          (pm) => String(pm.platform || "").trim().toLowerCase() === plat
+        );
+        const opts = [`<option value="">Select saved page...</option>`];
+        platProjects.forEach((projMeta) => {
+          const tag = plat === "instagram" ? "IG" : "FB";
+          const cnt = projMeta.count ?? projMeta.reel_count ?? 0;
+          const label = `[${tag}] ${projMeta.page_name || "Page"} (${cnt})`;
+          opts.push(
+            `<option value="${escapeHtml(projMeta.project_id)}" ${projMeta.project_id === rs.projectId ? "selected" : ""}>${escapeHtml(label)}</option>`
+          );
+        });
+        sel.innerHTML = opts.join("");
+      }
+      el("btn-delete-saved-project")?.classList.toggle("is-hidden", !rs.projectId);
+      const navBadge = el("fb-scan-nav-count");
+      if (navBadge) {
+        navBadge.textContent = String(rs.items.length);
+        navBadge.classList.toggle("is-hidden", rs.items.length === 0);
+      }
+      // Trigger render via sort select change or direct grid sync
+      el("fb-sort-select")?.dispatchEvent(new Event("change"));
+    }
+    const authPill = el("reels-auth-pill");
+    if (authPill) {
+      const ok = state.reelsPlatform === "instagram"
+        ? Boolean(state.instagramSession?.connected)
+        : Boolean(state.facebookSession?.connected);
+      authPill.textContent = state.reelsPlatform === "instagram"
+        ? (ok ? "IG Session Active" : "IG Not Connected")
+        : (ok ? "FB Cookies Active" : "FB Public / No Cookies");
+      authPill.className = `tag reels-auth-pill ${ok ? "is-ok" : ""}`;
+    }
 
     checkClipboardAutoDetect();
 
@@ -2602,8 +5311,14 @@
       try {
         const st = await api().get_state();
         reconcileQueueFromServerList(st.queue || []);
-        state.history = st.history || [];
-        renderHistory();
+        const nextHistory = st.history || [];
+        const prevTop = state.history?.[0]?.id || "";
+        const nextTop = nextHistory[0]?.id || "";
+        const historyChanged = nextHistory.length !== (state.history?.length || 0) || prevTop !== nextTop;
+        state.history = nextHistory;
+        if (historyChanged) {
+          renderHistory();
+        }
       } catch (_) {}
     }, 1500);
   }

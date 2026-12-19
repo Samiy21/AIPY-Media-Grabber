@@ -483,14 +483,17 @@ class TestAnalyzerTelemetryAndStorageSettings(unittest.TestCase):
             s = store.get_settings()
             self.assertEqual(s["default_format"], DEFAULT_SETTINGS["default_format"])
             self.assertTrue(s["clipboard_autodetect"])
+            self.assertTrue(s["auto_download_on_paste"])
             self.assertEqual(len(store.get_history()), 1)
 
             updated = store.update_settings({
                 "default_format": "audio_mp3",
                 "clipboard_autodetect": False,
+                "auto_download_on_paste": False,
             })
             self.assertEqual(updated["default_format"], "audio_mp3")
             self.assertFalse(updated["clipboard_autodetect"])
+            self.assertFalse(updated["auto_download_on_paste"])
 
             # Invalid default_format ignored cleanly
             after_bad = store.update_settings({"default_format": "bogus_preset"})
@@ -670,7 +673,421 @@ class TestInstagramSessionAndFallbacks(unittest.TestCase):
                 self.assertTrue(res_ok["ok"])
                 self.assertEqual(res_ok["id"], "DgsLIAiBaxK")
                 self.assertEqual(res_ok["cookie_source"], "ig_session")
+                self.assertEqual(res_ok["width"], 608)
+                self.assertEqual(res_ok["height"], 1080)
+                self.assertAlmostEqual(res_ok["aspect_ratio"], 608 / 1080, places=3)
                 self.assertTrue(any(o.get("cookiefile") == "FAKE_IG_COOKIES" for o in seen_opts))
+
+
+class TestThemePersistence(unittest.TestCase):
+    def test_theme_storage_and_api_bridge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_file = Path(tmp) / "state.json"
+            store = StorageManager(data_file=data_file)
+            self.assertEqual(store.get_settings()["theme"], "system")
+            self.assertEqual(store.get_settings()["gradient_mode"], "animated")
+
+            store.update_settings({"theme": "DARK", "gradient_mode": "STATIC"})
+            reloaded = StorageManager(data_file=data_file)
+            self.assertEqual(reloaded.get_settings()["theme"], "dark")
+            self.assertEqual(reloaded.get_settings()["gradient_mode"], "static")
+
+            reloaded.update_settings({"theme": "invalid_theme", "gradient_mode": "invalid_grad"})
+            self.assertEqual(reloaded.get_settings()["theme"], "dark")
+            self.assertEqual(reloaded.get_settings()["gradient_mode"], "static")
+
+            api = app_module.GrabberApi()
+            api.storage = reloaded
+            res = api.save_setting("theme", "light")
+            self.assertTrue(res["ok"])
+            self.assertEqual(api.get_setting("theme"), "light")
+
+            res_g = api.save_setting("gradient_mode", "off")
+            self.assertTrue(res_g["ok"])
+            self.assertEqual(api.get_setting("gradient_mode"), "off")
+            api.queue.shutdown()
+
+
+class TestFacebookScannerAndTranscripts(unittest.TestCase):
+    def test_url_normalization_and_view_count_parser(self) -> None:
+        from backend.fb_scanner import (
+            normalize_facebook_reels_url,
+            normalize_scanned_reel_items,
+            parse_view_count,
+        )
+
+        self.assertEqual(
+            normalize_facebook_reels_url("https://www.facebook.com/SalvationInChristOfficial"),
+            "https://www.facebook.com/SalvationInChristOfficial/reels/",
+        )
+        self.assertEqual(
+            normalize_facebook_reels_url("https://www.facebook.com/SomePage/videos"),
+            "https://www.facebook.com/SomePage/reels/",
+        )
+        self.assertEqual(
+            normalize_facebook_reels_url("https://www.facebook.com/profile.php?id=100088123"),
+            "https://www.facebook.com/profile.php?id=100088123&sk=reels_tab",
+        )
+        with self.assertRaises(ValueError):
+            normalize_facebook_reels_url("https://www.facebook.com/reel/2380329902724119/")
+
+        self.assertEqual(parse_view_count("753K"), (753000, "753K"))
+        self.assertEqual(parse_view_count("2.8K views"), (2800, "2.8K"))
+        self.assertEqual(parse_view_count("1.2M"), (1200000, "1.2M"))
+        self.assertEqual(parse_view_count("4,520 plays"), (4520, "4.5K"))
+
+        merged = normalize_scanned_reel_items(
+            [
+                {"id": "101", "url": "https://www.facebook.com/reel/101/", "views_text": "2.8K", "title": "First"},
+                {"id": "102", "url": "https://www.facebook.com/reel/102/", "views_text": "753K", "title": "Second"},
+                {"id": "101", "url": "https://www.facebook.com/reel/101/", "views_text": "3.1K", "thumbnail": "https://img/a.jpg"},
+            ]
+        )
+        self.assertEqual(len(merged), 2)
+        by_id = {m["id"]: m for m in merged}
+        self.assertEqual(by_id["101"]["views"], 3100)
+        self.assertEqual(by_id["101"]["thumbnail"], "https://img/a.jpg")
+
+    def test_facebook_cookies_parse_and_resolution(self) -> None:
+        from backend.ig_session import parse_facebook_cookies_metadata, resolve_cookie_options
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fb_file = Path(tmp) / "fb_cookies.txt"
+            fb_file.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".facebook.com\tTRUE\t/\tTRUE\t4000000000\tc_user\t1000555999\n"
+                ".facebook.com\tTRUE\t/\tTRUE\t4000000000\txs\t42%3Aabc\n",
+                encoding="utf-8",
+            )
+            meta = parse_facebook_cookies_metadata(fb_file)
+            self.assertTrue(meta["connected"])
+            self.assertEqual(meta["user_id"], "1000555999")
+            self.assertEqual(meta["cookie_count"], 2)
+
+            opts, tag = resolve_cookie_options(
+                "https://www.facebook.com/reel/999/",
+                cookies_browser="none",
+                fb_cookies_file=str(fb_file),
+            )
+            self.assertEqual(opts.get("cookiefile"), str(fb_file))
+            self.assertTrue(tag.startswith("fb:"))
+
+    def test_export_ranked_transcripts_md_sorts_by_views_desc(self) -> None:
+        from backend.fb_transcript import export_ranked_transcripts_md
+
+        items = [
+            {"id": "11", "url": "https://www.facebook.com/reel/11/", "title": "Low Reel", "views": 1800, "views_text": "1.8K", "order": 0},
+            {"id": "22", "url": "https://www.facebook.com/reel/22/", "title": "Viral Reel", "views": 753000, "views_text": "753K", "order": 1},
+            {"id": "33", "url": "https://www.facebook.com/reel/33/", "title": "Mid Reel", "views": 42000, "views_text": "42K", "order": 2},
+        ]
+
+        def fake_extract(url, **kwargs):
+            return {"ok": True, "text": f"Spoken script for {url}", "source": "Whisper AI"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("backend.fb_transcript.extract_reel_transcript", side_effect=fake_extract):
+                res = export_ranked_transcripts_md(
+                    page_name="Salvation in Christ",
+                    page_url="https://www.facebook.com/test/reels/",
+                    items=items,
+                    output_dir=tmp,
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["exported_count"], 3)
+            self.assertEqual(res["transcribed_count"], 3)
+            md_text = Path(res["file_path"]).read_text(encoding="utf-8")
+            self.assertIn("# Salvation in Christ — Ranked Reels Transcripts", md_text)
+            pos_viral = md_text.index("## #1 — Viral Reel")
+            pos_mid = md_text.index("## #2 — Mid Reel")
+            pos_low = md_text.index("## #3 — Low Reel")
+            self.assertLess(pos_viral, pos_mid)
+            self.assertLess(pos_mid, pos_low)
+
+
+class TestReelsHubProjectsWhisperAndIG(unittest.TestCase):
+    def test_reels_project_store_save_merge_restore_and_delete(self) -> None:
+        from backend.reels_projects import ReelsProjectStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ReelsProjectStore(root_dir=Path(tmp))
+            proj1 = store.save_project(
+                platform="facebook",
+                page_name="Mathalon",
+                target_url="https://www.facebook.com/mathalon/reels/",
+                items=[
+                    {"id": "101", "url": "https://www.facebook.com/reel/101/", "title": "First", "views": 5000, "views_text": "5K", "order": 0},
+                    {"id": "102", "url": "https://www.facebook.com/reel/102/", "title": "Second", "views": 12000, "views_text": "12K", "order": 1},
+                ],
+            )
+            self.assertEqual(proj1["platform"], "Facebook")
+            self.assertEqual(len(proj1["items"]), 2)
+
+            # Save edited transcript on reel 101
+            updated = store.update_reel_item(
+                proj1["project_id"],
+                "101",
+                {"transcript": "Custom hook line\nRest of script", "transcript_source": "edited"},
+            )
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated["transcript"], "Custom hook line\nRest of script")
+
+            # Continuation scan merges new item 103 while keeping 101's edited transcript
+            proj_merged = store.save_project(
+                platform="facebook",
+                page_name="Mathalon",
+                target_url="https://www.facebook.com/mathalon/reels/",
+                items=[
+                    {"id": "101", "url": "https://www.facebook.com/reel/101/", "title": "First", "views": 5200, "views_text": "5.2K", "order": 0},
+                    {"id": "103", "url": "https://www.facebook.com/reel/103/", "title": "Third", "views": 900, "views_text": "900", "order": 2},
+                ],
+                project_id=proj1["project_id"],
+                merge_existing=True,
+            )
+            by_id = {it["id"]: it for it in proj_merged["items"]}
+            self.assertIn("103", by_id)
+            self.assertEqual(by_id["101"]["transcript"], "Custom hook line\nRest of script")
+            self.assertEqual(by_id["101"]["views"], 5200)
+
+            # Last active project restores cleanly
+            restored = store.load_last_active_project()
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored["project_id"], proj1["project_id"])
+
+            # Delete project
+            remaining = store.delete_project(proj1["project_id"])
+            self.assertEqual(remaining, [])
+            self.assertEqual(store.list_projects(), [])
+
+    def test_ig_scanner_url_normalization_and_items(self) -> None:
+        from backend.ig_scanner import normalize_instagram_reels_url, normalize_scanned_ig_items
+
+        self.assertEqual(
+            normalize_instagram_reels_url("https://www.instagram.com/natgeo/"),
+            "https://www.instagram.com/natgeo/reels/",
+        )
+        self.assertEqual(
+            normalize_instagram_reels_url("@creator.handle"),
+            "https://www.instagram.com/creator.handle/reels/",
+        )
+
+        items = normalize_scanned_ig_items(
+            [
+                {"id": "ABC123", "url": "https://www.instagram.com/reel/ABC123/", "views_text": "45.2K", "title": "Hook video", "order": 0},
+                {"id": "ABC123", "url": "https://www.instagram.com/reel/ABC123/", "views_text": "45.2K", "title": "Dup", "order": 1},
+                {"id": "XYZ999", "url": "https://www.instagram.com/reel/XYZ999/", "views_text": "1.2M", "title": "Viral", "order": 2},
+            ]
+        )
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["views"], 45200)
+        self.assertEqual(items[1]["views"], 1200000)
+
+    def test_whisper_cpu_threads_srt_hook_and_csv_export(self) -> None:
+        from backend.fb_transcript import (
+            export_ranked_csv,
+            extract_hook_line,
+            resolve_whisper_cpu_threads,
+            segments_to_srt,
+        )
+
+        with mock.patch("os.cpu_count", return_value=16):
+            self.assertEqual(resolve_whisper_cpu_threads("low"), 4)
+            self.assertEqual(resolve_whisper_cpu_threads("balanced"), 8)
+            self.assertEqual(resolve_whisper_cpu_threads("max"), 12)
+
+        self.assertEqual(extract_hook_line("[00:00] Wait for the ending! Here is why."), "Wait for the ending! Here is why.")
+        srt = segments_to_srt([{"start": 0.0, "end": 2.5, "text": "Hello world"}])
+        self.assertIn("00:00:00,000 --> 00:00:02,500", srt)
+        self.assertIn("Hello world", srt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = export_ranked_csv(
+                page_name="Test Page",
+                page_url="https://www.facebook.com/test/reels/",
+                items=[
+                    {"id": "1", "url": "https://www.facebook.com/reel/1/", "title": "R1", "views": 1000, "views_text": "1K", "transcript": "Hook one."},
+                ],
+                output_dir=tmp,
+            )
+            self.assertTrue(res["ok"])
+            csv_text = Path(res["file_path"]).read_text(encoding="utf-8-sig")
+            self.assertIn("Rank,Views,Views Text", csv_text)
+            self.assertIn("Hook one.", csv_text)
+
+    def test_reel_enricher_and_grabber_api(self) -> None:
+        from app import GrabberApi
+        from backend.fb_scanner import parse_view_count
+        from backend.reels_projects import ReelsProjectStore
+
+        self.assertEqual(parse_view_count("1.5K"), (1500, "1.5K"))
+        self.assertEqual(parse_view_count("2M"), (2000000, "2M"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            api = GrabberApi()
+            api.reels_projects = ReelsProjectStore(root_dir=Path(tmp))
+            proj = api.reels_projects.save_project(
+                platform="instagram",
+                page_name="IG Test",
+                target_url="https://www.instagram.com/igtest/reels/",
+                items=[{"id": "r1", "url": "https://www.instagram.com/reel/r1/", "title": "Test", "views": 100, "views_text": "100", "order": 0}],
+            )
+            self.assertEqual(len(api.list_reels_projects()), 1)
+            saved = api.save_reel_transcript(proj["project_id"], "r1", "Edited IG transcript")
+            self.assertTrue(saved["ok"])
+            loaded = api.load_reels_project(proj["project_id"])
+            self.assertEqual(loaded["project"]["items"][0]["transcript"], "Edited IG transcript")
+            ws = api.get_whisper_status()
+            self.assertIn("threads_balanced", ws)
+            self.assertEqual(ws["threads_balanced"], 8)
+
+    def test_reel_stream_proxy_and_posted_datetime_format(self) -> None:
+        from backend.reel_enricher import _extract_fb_reel_id, _format_posted_time
+        from backend.reel_stream import ReelStreamProxy
+
+        self.assertEqual(_extract_fb_reel_id("https://www.facebook.com/reel/1025475540078898/"), "1025475540078898")
+        formatted = _format_posted_time({"timestamp": 1765382520})
+        self.assertIn("2025", formatted)
+        self.assertIn("•", formatted)
+
+        proxy = ReelStreamProxy()
+        fake_ytdlp = types.ModuleType("yt_dlp")
+
+        class FakeStreamYDL:
+            def __init__(self, opts):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                return {"url": "https://cdn.example.com/video.mp4", "http_headers": {"User-Agent": "UA"}}
+
+        fake_ytdlp.YoutubeDL = FakeStreamYDL
+        try:
+            with mock.patch.dict(sys.modules, {"yt_dlp": fake_ytdlp}):
+                res = proxy.get_stream_url("https://www.facebook.com/reel/999/")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["stream_url"].startswith("http://127.0.0.1:"))
+        finally:
+            proxy.stop()
+
+    def test_import_ig_cookies_file_and_status(self) -> None:
+        from backend.ig_session import get_ig_session_status, import_ig_cookies_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "cookies.txt"
+            dst = Path(tmp) / "ig_dest.txt"
+            src.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t4000000000\tsessionid\t12345%3Aabc\n"
+                ".instagram.com\tTRUE\t/\tTRUE\t4000000000\tds_user_id\t99887766\n",
+                encoding="utf-8",
+            )
+            res = import_ig_cookies_file(src, cookies_path=dst)
+            self.assertTrue(res["connected"])
+            self.assertEqual(res["user_id"], "99887766")
+            st = get_ig_session_status(cookies_path=dst)
+            self.assertTrue(st["connected"])
+
+    def test_smart_titles_outliers_safety_and_single_export(self) -> None:
+        from app import GrabberApi
+        from backend.fb_transcript import compute_median_views, format_outlier_multiplier
+        from backend.ig_session import is_account_rate_limit_or_checkpoint
+        from backend.storage import StorageManager
+        from backend.utils import resolve_smart_media_title
+
+        self.assertEqual(
+            resolve_smart_media_title({"title": "Video by archie_explains", "description": "#leetcode\nSingle Number trick\nMore details"}),
+            "Single Number trick",
+        )
+        self.assertEqual(
+            resolve_smart_media_title({"title": "Video", "description": "Four identical blocks balance past the edge"}),
+            "Four identical blocks balance past the edge",
+        )
+        self.assertTrue(is_account_rate_limit_or_checkpoint("HTTP Error 429: Too Many Requests"))
+        self.assertTrue(is_account_rate_limit_or_checkpoint("Instagram error: checkpoint_required"))
+        self.assertFalse(is_account_rate_limit_or_checkpoint("Video unavailable"))
+
+        med = compute_median_views([{"views": 10000}, {"views": 20000}, {"views": 128000}])
+        self.assertEqual(med, 20000.0)
+        self.assertEqual(format_outlier_multiplier(128000, med), "6.4x")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StorageManager(data_file=Path(tmp) / "state.json")
+            store.update_settings({"output_dir": tmp})
+            real_f = Path(tmp) / "clip.mp4"
+            real_f.write_bytes(b"mp4")
+            store.add_history_item({"id": "h1", "title": "Clip", "file_path": str(real_f)})
+            store.add_history_item({"id": "h2", "title": "Gone", "file_path": str(Path(tmp) / "missing.mp4")})
+            hist = store.get_history()
+            by_id = {h["id"]: h for h in hist}
+            self.assertTrue(by_id["h1"]["file_exists"])
+            self.assertFalse(by_id["h2"]["file_exists"])
+
+            api = GrabberApi()
+            api.storage = store
+            exp = api.export_single_transcript_file("reel-123.srt", "1\n00:00:00,000 --> 00:00:02,000\nHello")
+            self.assertTrue(exp["ok"])
+            self.assertTrue(Path(exp["file_path"]).is_file())
+
+    def test_app_updater_versioning_and_mocked_release_check(self) -> None:
+        import io
+        import json as _json
+        from backend.updater import (
+            _is_allowed_github_url,
+            check_for_updates,
+            is_newer_version,
+            parse_version,
+        )
+
+        self.assertEqual(parse_version("v1.2.3"), (1, 2, 3))
+        self.assertTrue(is_newer_version("v1.2.0", "1.1.0"))
+        self.assertTrue(is_newer_version("2.0", "1.9.9"))
+        self.assertFalse(is_newer_version("v1.1.0", "1.1.0"))
+        self.assertFalse(is_newer_version("1.0.9", "1.1.0"))
+
+        self.assertTrue(_is_allowed_github_url("https://github.com/Samiy21/AIPY-Media-Grabber/releases/download/v1.2.0/AIPY-Media-Grabber-Setup.exe"))
+        self.assertFalse(_is_allowed_github_url("http://github.com/Samiy21/AIPY-Media-Grabber/releases"))
+        self.assertFalse(_is_allowed_github_url("https://evil.example.com/setup.exe"))
+
+        fake_payload = {
+            "tag_name": "v1.2.0",
+            "name": "AIPY Media Grabber v1.2.0",
+            "body": "Bug fixes and faster scanning",
+            "html_url": "https://github.com/Samiy21/AIPY-Media-Grabber/releases/tag/v1.2.0",
+            "assets": [
+                {
+                    "name": "AIPY-Media-Grabber-Setup.exe",
+                    "size": 45000000,
+                    "browser_download_url": "https://github.com/Samiy21/AIPY-Media-Grabber/releases/download/v1.2.0/AIPY-Media-Grabber-Setup.exe",
+                },
+                {
+                    "name": "AIPY-Media-Grabber-Setup.exe.sha256",
+                    "size": 96,
+                    "browser_download_url": "https://github.com/Samiy21/AIPY-Media-Grabber/releases/download/v1.2.0/AIPY-Media-Grabber-Setup.exe.sha256",
+                },
+            ],
+        }
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class FakeOpener:
+            def open(self, req, timeout=8):
+                return FakeResp(_json.dumps(fake_payload).encode("utf-8"))
+
+        with mock.patch("urllib.request.build_opener", return_value=FakeOpener()):
+            res = check_for_updates(current_version="1.1.0", repo="Samiy21/AIPY-Media-Grabber")
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["update_available"])
+        self.assertEqual(res["latest_version"], "1.2.0")
+        self.assertTrue(res["sha256_url"].endswith(".sha256"))
 
 
 if __name__ == "__main__":
