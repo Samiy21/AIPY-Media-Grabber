@@ -34,11 +34,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Run unit tests
-        shell: pwsh
-        run: |
-          python -m unittest discover -s tests -v
-
       - name: Download FFmpeg & FFprobe binaries
         shell: pwsh
         run: |
@@ -54,6 +49,11 @@ jobs:
           if (-not (Test-Path "vendor\ffmpeg\ffmpeg.exe") -or -not (Test-Path "vendor\ffmpeg\ffprobe.exe")) {
             throw "Failed to extract ffmpeg.exe or ffprobe.exe"
           }
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -v
 
       - name: Build AIPY-Media-Grabber (--onedir for fast startup & installer)
         shell: pwsh

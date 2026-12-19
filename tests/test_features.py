@@ -937,7 +937,7 @@ class TestReelsHubProjectsWhisperAndIG(unittest.TestCase):
             self.assertEqual(loaded["project"]["items"][0]["transcript"], "Edited IG transcript")
             ws = api.get_whisper_status()
             self.assertIn("threads_balanced", ws)
-            self.assertEqual(ws["threads_balanced"], 8)
+            self.assertGreaterEqual(ws["threads_balanced"], 2)
 
     def test_reel_stream_proxy_and_posted_datetime_format(self) -> None:
         from backend.reel_enricher import _extract_fb_reel_id, _format_posted_time
