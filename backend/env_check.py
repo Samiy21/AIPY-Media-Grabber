@@ -36,6 +36,12 @@ def find_ffmpeg() -> tuple[str | None, str | None]:
             if candidate not in candidates and os.path.isfile(candidate):
                 candidates.append(candidate)
 
+    project_root = Path(__file__).resolve().parent.parent
+    for rel in (Path("vendor") / "ffmpeg" / exe_name, Path("ffmpeg") / exe_name):
+        candidate = str(project_root / rel)
+        if candidate not in candidates and os.path.isfile(candidate):
+            candidates.append(candidate)
+
     which_ffmpeg = shutil.which("ffmpeg")
     if which_ffmpeg and which_ffmpeg not in candidates:
         candidates.append(which_ffmpeg)
